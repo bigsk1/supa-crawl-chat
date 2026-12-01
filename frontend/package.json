@@ -44,7 +44,7 @@
     "autoprefixer": "^10.4.17",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "http-proxy-middleware": "^3.0.7",
+    "http-proxy-middleware": "^3.0.11",
     "lucide-react": "^0.479.0",
     "postcss": "^8.5.25",
     "tailwind-merge": "^3.0.2",
