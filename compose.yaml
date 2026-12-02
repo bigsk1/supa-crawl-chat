@@ -181,16 +181,26 @@ services:
         condition: service_started
 
   # --- MCP server (optional): Streamable HTTP at http://<host>:8765/mcp ------
-  # For clients on other machines, add the hostname/IP they use to MCP_ALLOWED_HOSTS.
+  # Needs MCP_AUTH_TOKEN in .env. For clients on other machines, also add the
+  # hostname/IP they use to MCP_ALLOWED_HOSTS.
   mcp:
     <<: *hardening
     profiles: [mcp]
     image: supa-crawl-chat-api:local
     container_name: supa-chat-mcp
     command: ["python", "mcp_server.py", "--http", "--host", "0.0.0.0", "--port", "8765"]
+    # The image's HEALTHCHECK targets the API on :8001; check this process instead.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), 3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     environment:
       SCC_API_URL: http://api:8001
       SCC_API_KEY: ${SUPA_API_KEY:-}
+      # Required: clients send "Authorization: Bearer <MCP_AUTH_TOKEN>". The server will not
+      # start on 0.0.0.0 without it.
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
     ports:
       - "${MCP_PORT:-8765}:8765"
@@ -214,6 +224,12 @@ services:
         required: false
     working_dir: /app/supabase_explorer
     command: ["streamlit", "run", "supabase_explorer.py", "--server.address=0.0.0.0"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=5).read()"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     ports:
       - "${EXPLORER_PORT:-8501}:8501"
     depends_on:

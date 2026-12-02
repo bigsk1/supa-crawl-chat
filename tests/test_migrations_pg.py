@@ -70,3 +70,30 @@ def test_migrations_are_idempotent_and_search_works(params, monkeypatch):
     assert "crawl_pages_embedding_hnsw" in names
     assert "idx_crawl_pages_search_tsv" in names
     assert "crawl_pages_embedding_idx" not in names  # old ivfflat dropped
+
+
+def test_baseline_tolerates_duplicate_urls_from_old_setups(params):
+    """Old setup_database() ignored per-statement errors, so the unique url index may be missing."""
+    import db_migrate
+
+    conn = psycopg2.connect(**params)
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        cur.execute("CREATE TABLE crawl_sites (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, url TEXT NOT NULL,"
+                    " description TEXT, created_at TIMESTAMP DEFAULT now(), updated_at TIMESTAMP DEFAULT now())")
+        cur.execute("CREATE TABLE crawl_pages (id SERIAL PRIMARY KEY, site_id INTEGER REFERENCES crawl_sites(id),"
+                    " url TEXT NOT NULL, title TEXT, content TEXT, summary TEXT, embedding vector(1536), metadata JSONB,"
+                    " is_chunk BOOLEAN DEFAULT FALSE, chunk_index INTEGER, parent_id INTEGER,"
+                    " created_at TIMESTAMP DEFAULT now(), updated_at TIMESTAMP DEFAULT now())")
+        cur.execute("INSERT INTO crawl_sites (name, url) VALUES ('s', 'https://x')")
+        cur.execute("INSERT INTO crawl_pages (site_id, url, title) VALUES (1, 'https://x/a', 'A'), (1, 'https://x/a', 'A again')")
+
+    assert db_migrate.run_migrations(params) == ["0001_baseline", "0002_search_v2"]
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_crawl_pages_url'")
+        assert "UNIQUE" not in cur.fetchone()[0]
+        cur.execute("SELECT count(*) FROM crawl_pages WHERE search_tsv IS NOT NULL")
+        assert cur.fetchone()[0] == 2
+    conn.close()

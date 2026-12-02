@@ -236,12 +236,15 @@ class OpenAICompatChatLLM(ChatLLM):
         model = model or resolve_model("chat")
         kwargs = self._kwargs(model, max_tokens, temperature, False)
         stream = self._client.chat.completions.create(model=model, messages=messages, stream=True, **kwargs)
-        for chunk in stream:
-            if not chunk.choices:
-                continue
-            delta = chunk.choices[0].delta
-            if delta and delta.content:
-                yield delta.content
+        try:
+            for chunk in stream:
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if delta and delta.content:
+                    yield delta.content
+        finally:
+            stream.close()  # also when the consumer stops early (client disconnected)
 
     async def acomplete(self, messages, *, model=None, max_tokens=1000, temperature=None, json_mode=False):
         from openai import AsyncOpenAI

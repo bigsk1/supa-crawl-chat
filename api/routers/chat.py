@@ -406,6 +406,19 @@ async def chat(
         )
 
 
+# Streaming chat runs on its own worker thread per request; cap how many run at once so
+# parallel requests cannot exhaust threads, CPU or LLM quota.
+_STREAM_SLOTS = threading.BoundedSemaphore(max(1, int(os.getenv("CHAT_STREAM_MAX_CONCURRENT", "8"))))
+
+
+class _StreamCancelled(BaseException):
+    """Raised from the token sink when the client disconnects.
+
+    BaseException on purpose: ChatBot's broad ``except Exception`` handlers must not turn a
+    cancelled stream into a stored "sorry, an error occurred" reply.
+    """
+
+
 def _sse(event: str, data: Any) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
 
@@ -428,11 +441,19 @@ async def chat_stream(
     - `error`   {"detail": "..."} instead of `done` on failure
     """
     context_mode = normalize_context_mode(context_mode)  # 400 before the stream opens
+    if not _STREAM_SLOTS.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many chat streams in progress; retry shortly.",
+            headers={"Retry-After": "5"},
+        )
     loop = asyncio.get_running_loop()
     queue: "asyncio.Queue[tuple[str, Any]]" = asyncio.Queue()
+    cancelled = threading.Event()
 
     def emit(event: str, data: Any) -> None:
-        loop.call_soon_threadsafe(queue.put_nowait, (event, data))
+        if not cancelled.is_set():
+            loop.call_soon_threadsafe(queue.put_nowait, (event, data))
 
     def worker() -> None:
         try:
@@ -449,6 +470,8 @@ async def chat_stream(
             streamed = {"any": False}
 
             def sink(token: str) -> None:
+                if cancelled.is_set():
+                    raise _StreamCancelled()  # stops the provider stream mid-generation
                 streamed["any"] = True
                 emit("token", {"t": token})
 
@@ -460,22 +483,33 @@ async def chat_stream(
                 emit("token", {"t": response})
             emit("done", _response_payload(turn, chat_request, response))
             _log_turn(turn, chat_request, include_context, response, streamed=True)
+        except _StreamCancelled:
+            logger.info("chat_stream_cancelled session=%s (client disconnected)", chat_request.session_id)
         except HTTPException as e:
             emit("error", {"detail": e.detail})
         except Exception as e:
             logger.exception("chat_stream_failed session=%s: %s", chat_request.session_id, e)
             emit("error", {"detail": f"Error in chat: {e}"})
         finally:
+            _STREAM_SLOTS.release()
             emit("__end__", None)
 
-    threading.Thread(target=worker, name="chat-stream", daemon=True).start()
+    try:
+        threading.Thread(target=worker, name="chat-stream", daemon=True).start()
+    except Exception:
+        _STREAM_SLOTS.release()
+        raise
 
     async def events():
-        while True:
-            event, data = await queue.get()
-            if event == "__end__":
-                break
-            yield _sse(event, data)
+        try:
+            while True:
+                event, data = await queue.get()
+                if event == "__end__":
+                    break
+                yield _sse(event, data)
+        finally:
+            # Runs on normal completion and when the client disconnects (generator closed).
+            cancelled.set()
 
     return StreamingResponse(
         events(),

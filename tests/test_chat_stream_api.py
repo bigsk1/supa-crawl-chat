@@ -79,6 +79,29 @@ def test_stream_emits_status_tokens_then_done(client):
     assert done["sources"][0]["url"] == "https://docs.example/a"
 
 
+def test_stream_releases_its_concurrency_slot(client):
+    from api.routers import chat as chat_router
+
+    before = chat_router._STREAM_SLOTS._value
+    with client.stream("POST", "/api/chat/stream", json={"message": "hi"}) as resp:
+        resp.read()
+    assert chat_router._STREAM_SLOTS._value == before
+
+
+def test_stream_returns_429_when_all_slots_busy(client, monkeypatch):
+    import threading
+
+    from api.routers import chat as chat_router
+
+    monkeypatch.setattr(chat_router, "_STREAM_SLOTS", threading.BoundedSemaphore(1))
+    chat_router._STREAM_SLOTS.acquire()  # simulate one stream already running
+
+    resp = client.post("/api/chat/stream", json={"message": "hi"})
+
+    assert resp.status_code == 429
+    assert resp.headers.get("retry-after") == "5"
+
+
 def test_stream_rejects_bad_context_mode_before_streaming(client):
     resp = client.post("/api/chat/stream?context_mode=bogus", json={"message": "hi"})
 

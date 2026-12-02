@@ -648,6 +648,10 @@ const ChatPage = () => {
     } finally {
       setIsLoading(false);
       setStreamStage(null);
+      // A stream that failed after its first token must not keep the typing caret.
+      setChatHistory(prev =>
+        prev.some(m => m.streaming) ? prev.map(m => (m.streaming ? { ...m, streaming: false } : m)) : prev
+      );
     }
   };
 

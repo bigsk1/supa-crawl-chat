@@ -29,6 +29,14 @@ CREATE TABLE IF NOT EXISTS crawl_pages (
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
 
+-- Databases created by older versions may predate these columns; add them before any
+-- index below refers to them.
+ALTER TABLE crawl_pages ADD COLUMN IF NOT EXISTS metadata JSONB;
+ALTER TABLE crawl_pages ADD COLUMN IF NOT EXISTS content_hash TEXT;
+ALTER TABLE crawl_pages ADD COLUMN IF NOT EXISTS is_chunk BOOLEAN DEFAULT FALSE;
+ALTER TABLE crawl_pages ADD COLUMN IF NOT EXISTS chunk_index INTEGER;
+ALTER TABLE crawl_pages ADD COLUMN IF NOT EXISTS parent_id INTEGER REFERENCES crawl_pages(id) ON DELETE CASCADE;
+
 CREATE TABLE IF NOT EXISTS user_preferences (
     id SERIAL PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -306,9 +314,22 @@ FOR EACH ROW
 EXECUTE FUNCTION update_updated_at_column();
 
 -- Formerly applied ad hoc in setup_database() / ensure_runtime_schema()
-ALTER TABLE crawl_pages ADD COLUMN IF NOT EXISTS content_hash TEXT;
 CREATE INDEX IF NOT EXISTS idx_crawl_pages_content_hash ON crawl_pages(content_hash);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_crawl_pages_url ON crawl_pages(url);
+-- Older setups ignored errors per statement, so databases with duplicate URLs may never have
+-- received this index. Build it unique when possible; otherwise fall back to a plain index so
+-- the rest of the migration chain (search_tsv, HNSW) still applies.
+DO $uniq$
+BEGIN
+    IF to_regclass('idx_crawl_pages_url') IS NULL THEN
+        IF EXISTS (SELECT 1 FROM crawl_pages GROUP BY url HAVING count(*) > 1) THEN
+            RAISE WARNING 'crawl_pages has duplicate urls; creating non-unique idx_crawl_pages_url';
+            CREATE INDEX idx_crawl_pages_url ON crawl_pages(url);
+        ELSE
+            CREATE UNIQUE INDEX idx_crawl_pages_url ON crawl_pages(url);
+        END IF;
+    END IF;
+END
+$uniq$;
 
 CREATE TABLE IF NOT EXISTS chat_conversations (
     id SERIAL PRIMARY KEY,

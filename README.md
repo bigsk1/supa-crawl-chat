@@ -979,10 +979,10 @@ The bundled nginx disables proxy buffering for `/api`, so tokens reach the brows
 claude mcp add supa-crawl -e SCC_API_URL=http://localhost:8001 -- /path/to/supa-crawl-chat/.venv/bin/python /path/to/supa-crawl-chat/mcp_server.py
 ```
 
-**Streamable HTTP (Docker profile `mcp`):** add `mcp` to `COMPOSE_PROFILES` and connect clients to `http://localhost:8765/mcp`. Clients on other machines need the hostname or IP they connect with listed in `MCP_ALLOWED_HOSTS`. Without that, the server rejects them (`421`).
+**Streamable HTTP (Docker profile `mcp`):** set `MCP_AUTH_TOKEN` in `.env` (for example `openssl rand -hex 32`), add `mcp` to `COMPOSE_PROFILES`, and connect clients to `http://localhost:8765/mcp` with `Authorization: Bearer <MCP_AUTH_TOKEN>`. The server won't start on a non-loopback address without a token, because every tool call runs with the server's own API access. Clients on other machines also need the hostname or IP they connect with listed in `MCP_ALLOWED_HOSTS`. Without that, the server rejects them (`421`).
 
 ```bash
-claude mcp add --transport http supa-crawl http://localhost:8765/mcp
+claude mcp add --transport http supa-crawl http://localhost:8765/mcp --header "Authorization: Bearer $MCP_AUTH_TOKEN"
 ```
 
 ## API

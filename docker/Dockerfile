@@ -31,4 +31,6 @@ EXPOSE 8001 8501
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/health', timeout=5).read()"
 
-CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8001", "--proxy-headers", "--forwarded-allow-ips", "*"]
+# No --forwarded-allow-ips: uvicorn then trusts X-Forwarded-* only from 127.0.0.1, so a client
+# cannot spoof its address (API auth trusts loopback). See SUPA_API_TRUST_FORWARDED for proxies.
+CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8001"]

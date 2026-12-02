@@ -11,13 +11,19 @@ Local (stdio), e.g. for Claude Code:
     claude mcp add supa-crawl -- /path/to/.venv/bin/python /path/to/mcp_server.py
 
 Remote (Streamable HTTP on :8765, endpoint /mcp):
-    python mcp_server.py --http [--port 8765] [--allow-host mcp.example.com]
+    MCP_AUTH_TOKEN=... python mcp_server.py --http [--host 0.0.0.0] [--allow-host mcp.example.com]
+
+    Clients must send "Authorization: Bearer <MCP_AUTH_TOKEN>". The token is required whenever
+    the server listens on a non-loopback address; tool calls run with this server's API identity.
 """
 
 from __future__ import annotations
 
 import argparse
+import hmac
+import ipaddress
 import os
+import sys
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -192,6 +198,36 @@ def crawl_status(site_id: int) -> Dict[str, Any]:
     return _call("GET", f"/crawl/status/{int(site_id)}")
 
 
+class BearerAuthMiddleware:
+    """Reject HTTP requests without "Authorization: Bearer <token>" (constant-time compare)."""
+
+    def __init__(self, app, token: str):
+        self.app = app
+        self.expected = f"Bearer {token}".encode()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            supplied = dict(scope.get("headers") or []).get(b"authorization", b"")
+            if not hmac.compare_digest(supplied, self.expected):
+                await send({
+                    "type": "http.response.start",
+                    "status": 401,
+                    "headers": [(b"content-type", b"text/plain"), (b"www-authenticate", b"Bearer")],
+                })
+                await send({"type": "http.response.body", "body": b"Unauthorized"})
+                return
+        await self.app(scope, receive, send)
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Supa-Crawl-Chat MCP server")
     parser.add_argument("--http", action="store_true", help="serve Streamable HTTP instead of stdio")
@@ -212,12 +248,22 @@ def main() -> None:
     import uvicorn
     from mcp.server.transport_security import TransportSecuritySettings
 
+    token = (os.getenv("MCP_AUTH_TOKEN") or "").strip()
+    if not token and not _is_loopback(args.host):
+        sys.exit(
+            f"Refusing to serve MCP on {args.host}:{args.port} without MCP_AUTH_TOKEN: "
+            "anyone who can reach the port would act with this server's API access. "
+            "Set MCP_AUTH_TOKEN (e.g. `openssl rand -hex 32`) or bind to 127.0.0.1."
+        )
+
     hosts = ["localhost", "127.0.0.1", "[::1]"] + [h.strip() for h in args.allow_host]
     security = TransportSecuritySettings(
         allowed_hosts=[h for host in hosts for h in (host, f"{host}:*")],
         allowed_origins=[],
     )
     app = mcp.streamable_http_app(transport_security=security)
+    if token:
+        app = BearerAuthMiddleware(app, token)
     uvicorn.run(app, host=args.host, port=args.port)
 
 
