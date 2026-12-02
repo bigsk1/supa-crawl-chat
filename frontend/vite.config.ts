@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import path from 'path';
 
 // Determine the API target based on environment
@@ -11,10 +12,10 @@ console.log(`Vite config using API target: ${API_TARGET}`);
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './src'),
+      '@': path.resolve(import.meta.dirname, './src'),
     },
   },
   server: {
@@ -48,7 +49,7 @@ export default defineConfig({
     },
   },
   build: {
-    // Ignore TypeScript errors during build
-    sourcemap: true,
+    // No public source maps in production builds
+    sourcemap: false,
   },
 }); 

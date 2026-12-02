@@ -27,27 +27,21 @@ if 'current_query_name' not in st.session_state:
 # Load environment variables
 load_dotenv()
 
-# Get database connection details from environment variables
-SUPABASE_URL = os.getenv("SUPABASE_URL")
-SUPABASE_DB = os.getenv("SUPABASE_DB", "postgres")
-SUPABASE_KEY = os.getenv("SUPABASE_KEY", "postgres")
-SUPABASE_PASSWORD = os.getenv("SUPABASE_PASSWORD", "postgres")
+# Database connection: reuse the app's parser (DATABASE_URL > SUPABASE_URL > SUPABASE_HOST/PORT).
+import sys
+from sqlalchemy.engine import URL
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from db_setup import get_db_params  # noqa: E402
 
-# Parse the URL to get host and port
-if "://" in SUPABASE_URL:
-    # URL with protocol
-    from urllib.parse import urlparse
-    parsed_url = urlparse(SUPABASE_URL)
-    host = parsed_url.hostname
-    port = parsed_url.port or 5432
-else:
-    # URL without protocol
-    parts = SUPABASE_URL.split(":")
-    host = parts[0]
-    port = int(parts[1]) if len(parts) > 1 else 5432
-
-# Create connection string
-connection_string = f"postgresql://{SUPABASE_KEY}:{SUPABASE_PASSWORD}@{host}:{port}/{SUPABASE_DB}"
+_p = get_db_params()
+connection_string = URL.create(
+    "postgresql+psycopg2",
+    username=_p["user"],
+    password=_p["password"],
+    host=_p["host"],
+    port=_p["port"],
+    database=_p["database"],
+)
 
 # Create engine
 @st.cache_resource
@@ -126,9 +120,9 @@ def main():
     
     # Sidebar
     st.sidebar.header("Connection Info")
-    st.sidebar.text(f"Host: {host}")
-    st.sidebar.text(f"Port: {port}")
-    st.sidebar.text(f"Database: {SUPABASE_DB}")
+    st.sidebar.text(f"Host: {_p['host']}")
+    st.sidebar.text(f"Port: {_p['port']}")
+    st.sidebar.text(f"Database: {_p['database']}")
     
     # Add file path selector
     st.sidebar.header("Settings")

@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useUser } from '@/context/UserContext';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router';
 import {
   Dialog,
   DialogContent,
@@ -56,7 +56,7 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onClose }) 
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-md bg-[#171923] border-white/[0.05] text-gray-200">
+      <DialogContent className="sm:max-w-md bg-[#171923] border-white/5 text-gray-200">
         <DialogHeader>
           <DialogTitle className="text-gray-200">Edit Profile</DialogTitle>
         </DialogHeader>
@@ -89,7 +89,7 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onClose }) 
               variant="ghost"
               size="sm"
               onClick={() => fileInputRef.current?.click()}
-              className="mt-2 text-gray-300 hover:text-white hover:bg-white/[0.06]"
+              className="mt-2 text-gray-300 hover:text-white hover:bg-white/6"
             >
               <Upload className="h-4 w-4 mr-2" />
               Change Avatar
@@ -104,7 +104,7 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onClose }) 
               onChange={(e) => setName(e.target.value)}
               placeholder="Your name"
               required
-              className="bg-[#0f1117] border-white/[0.05] text-gray-200 placeholder:text-gray-500"
+              className="bg-[#0f1117] border-white/5 text-gray-200 placeholder:text-gray-500"
             />
             <p className="text-sm text-gray-500 mt-1">
               This name will be used as your user ID for preferences and chat history.
@@ -113,7 +113,7 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onClose }) 
 
           <div className="space-y-2">
             <Label className="text-gray-300">Preferences</Label>
-            <div className="bg-[#0f1117] border border-white/[0.05] rounded-md p-4">
+            <div className="bg-[#0f1117] border border-white/5 rounded-md p-4">
               <p className="text-sm text-gray-300 mb-3">
                 Manage your preferences to help the AI understand your interests, expertise, and preferences.
               </p>
@@ -133,7 +133,7 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onClose }) 
               type="button"
               variant="outline"
               onClick={onClose}
-              className="border-white/[0.05] bg-[#0f1117] hover:bg-white/[0.06] text-gray-300"
+              className="border-white/5 bg-[#0f1117] hover:bg-white/6 text-gray-300"
             >
               Cancel
             </Button>

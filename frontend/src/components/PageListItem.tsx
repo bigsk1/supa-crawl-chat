@@ -87,7 +87,7 @@ const PageListItem: React.FC<PageListItemProps> = ({
               {page.url}
             </div>
             {page.summary && (
-              <div className="text-sm text-gray-600 dark:text-gray-400 mb-2 break-words">
+              <div className="text-sm text-gray-600 dark:text-gray-400 mb-2 wrap-break-word">
                 {page.summary}
               </div>
             )}
@@ -129,7 +129,7 @@ const PageListItem: React.FC<PageListItemProps> = ({
           </div>
           {(onRecrawlPage || onDeletePage) && (
             <div
-              className="flex flex-shrink-0 flex-col sm:flex-row gap-1"
+              className="flex shrink-0 flex-col sm:flex-row gap-1"
               onClick={e => e.stopPropagation()}
             >
               {onRecrawlPage && (
@@ -179,7 +179,7 @@ const PageListItem: React.FC<PageListItemProps> = ({
                   <div className="text-sm font-medium">{chunk.title || 'Untitled Chunk'}</div>
                 </div>
                 {chunk.summary && (
-                  <div className="text-xs text-gray-600 dark:text-gray-400 mt-1 ml-8 break-words">
+                  <div className="text-xs text-gray-600 dark:text-gray-400 mt-1 ml-8 wrap-break-word">
                     {chunk.summary}
                   </div>
                 )}

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router';
 import { CrawlStatus } from '@/api/apiService';
 import { api } from '@/api/apiWrapper';
 import { createNotification } from '@/utils/notifications';
@@ -14,9 +14,9 @@ const DebugPanel = ({ isOpen, onClose, data }: { isOpen: boolean; onClose: () =>
   if (!isOpen) return null;
   
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-      <div className="debug-panel w-full max-w-4xl bg-[#171923] border border-white/[0.05] rounded-lg shadow-lg overflow-hidden">
-        <div className="debug-panel-header flex justify-between items-center p-4 border-b border-white/[0.05]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+      <div className="debug-panel w-full max-w-4xl bg-[#171923] border border-white/5 rounded-lg shadow-lg overflow-hidden">
+        <div className="debug-panel-header flex justify-between items-center p-4 border-b border-white/5">
           <h3 className="text-lg font-medium text-gray-200">API Debug Info</h3>
           <Button 
             variant="ghost" 

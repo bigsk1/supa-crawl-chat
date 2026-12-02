@@ -56,3 +56,6 @@ frontend/TODO.md
 docker/full-stack/attemp2/*
 docker/full-stack/attemp2
 .cursor/
+
+# Local database dumps
+backups/

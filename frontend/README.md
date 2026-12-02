@@ -4,7 +4,7 @@ A modern React frontend for the Supa Crawl Chat application. This UI provides a 
 
 ## Features
 
-- **Modern React with TypeScript**: Built with React 18 and TypeScript for type safety
+- **Modern React with TypeScript**: Built with React 19 and TypeScript for type safety
 - **Vite**: Fast development server and optimized builds
 - **Tailwind CSS**: Utility-first CSS framework for rapid UI development
 - **shadcn/ui**: High-quality UI components built with Radix UI and Tailwind CSS

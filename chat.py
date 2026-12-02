@@ -11,7 +11,7 @@ import glob
 import re
 from typing import List, Dict, Any, Optional, Tuple, Union, Callable
 from dotenv import load_dotenv
-from openai import OpenAI
+from llm import get_chat_llm, resolve_model
 from crawler import WebCrawler
 from rich.console import Console
 from rich.panel import Panel
@@ -271,22 +271,28 @@ def _query_suggests_followup(clean_query: str) -> bool:
     )
 
 
-def _openai_chat_temperature(model: Optional[str], desired: float) -> float:
-    """gpt-5* / o-series reject anything but the default temperature — drop to 1.0 for them."""
-    m = (model or "").lower()
-    if m.startswith(("gpt-5", "o1", "o3", "o4")):
-        return 1.0
-    return desired
-
-
-def _openai_chat_token_kwargs(model: Optional[str], limit: int) -> Dict[str, int]:
-    """Chat Completions: newer models require ``max_completion_tokens`` instead of ``max_tokens``."""
-    if os.getenv("OPENAI_PREFER_MAX_COMPLETION_TOKENS", "").lower() in ("1", "true", "yes"):
-        return {"max_completion_tokens": limit}
-    m = (model or "").lower()
-    if m.startswith(("gpt-5", "o1", "o3", "o4")):
-        return {"max_completion_tokens": limit}
-    return {"max_tokens": limit}
+def _sources_from_results(results: Optional[List[Dict[str, Any]]], limit: int = 8) -> List[Dict[str, Any]]:
+    """Deduplicated citation list (one entry per page URL) from RAG search hits."""
+    sources: List[Dict[str, Any]] = []
+    seen = set()
+    for r in results or []:
+        url = (r.get("url") or "").split("#chunk-")[0]
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        snippet = (r.get("summary") or r.get("content") or "").strip().replace("\n", " ")
+        sources.append({
+            "n": len(sources) + 1,
+            "url": url,
+            "title": r.get("parent_title") or r.get("title") or url,
+            "site_name": r.get("site_name"),
+            "page_id": r.get("parent_id") or r.get("id"),
+            "score": round(float(r.get("similarity") or 0.0), 4),
+            "snippet": snippet[:240],
+        })
+        if len(sources) >= limit:
+            break
+    return sources
 
 
 def _chat_max_completion_tokens() -> int:
@@ -480,28 +486,9 @@ class ChatBot:
         # Initialize the crawler
         self.crawler = WebCrawler()
 
-        # Set up the OpenAI API key
-        self.api_key = os.getenv("OPENAI_API_KEY")
-        if not self.api_key:
-            raise RuntimeError("OpenAI API key not found. Please set the OPENAI_API_KEY environment variable.")
-
-        # Set up the OpenAI client
-        try:
-            # Try to initialize the client with the standard parameters
-            self.client = OpenAI(api_key=self.api_key)
-        except TypeError as e:
-            # If there's an error about unexpected keyword arguments, try a different approach
-            if "unexpected keyword argument" in str(e):
-                print(f"Warning: {e}. Trying alternative initialization.")
-                # Initialize without the problematic parameter
-                import httpx
-                http_client = httpx.Client()
-                self.client = OpenAI(api_key=self.api_key, http_client=http_client)
-            else:
-                raise
-
-        # Set up the model
-        self.model = model or os.getenv("CHAT_MODEL", "gpt-4o")
+        # LLM provider (openai / anthropic / ollama / openrouter / openai_compatible) — see llm.py
+        self.llm = get_chat_llm()
+        self.model = resolve_model("chat", model)
 
         # Set up the result limit
         self.result_limit = result_limit or int(os.getenv("CHAT_RESULT_LIMIT", "10"))
@@ -772,17 +759,14 @@ Extract up to 2 memories, prioritizing stable facts over temporary intent.
 """
 
                 # Use a smaller model for this extraction
-                extraction_model = os.getenv("CHAT_MODEL", "gpt-4o-mini")
+                extraction_model = self.model
 
-                response = self.client.chat.completions.create(
+                extraction_result = self.llm.complete(
+                    [{"role": "user", "content": prompt}],
                     model=extraction_model,
-                    messages=[{"role": "user", "content": prompt}],
-                    temperature=_openai_chat_temperature(extraction_model, 0.3),
-                    **_openai_chat_token_kwargs(extraction_model, 100),
+                    max_tokens=100,
+                    temperature=0.3,
                 )
-
-                # Extract the preferences
-                extraction_result = response.choices[0].message.content.strip()
 
                 # Only save if it's a valid preference
                 if extraction_result and extraction_result != "NONE":
@@ -1551,6 +1535,7 @@ Extract up to 2 memories, prioritizing stable facts over temporary intent.
             The LLM's response.
         """
         console.print(f"[dim]DEBUG: get_response called with query: '{query}'[/dim]")
+        self.last_sources = []
 
         # Clean the query for processing
         clean_query = query.strip().lower()
@@ -1626,14 +1611,12 @@ Extract up to 2 memories, prioritizing stable facts over temporary intent.
 
             try:
                 # Get response from LLM
-                response = self.client.chat.completions.create(
+                response_text = self.llm.complete(
+                    messages,
                     model=self.model,
-                    messages=messages,
-                    temperature=_openai_chat_temperature(self.model, 0.7),
-                    **_openai_chat_token_kwargs(self.model, _chat_greeting_max_completion_tokens()),
+                    max_tokens=_chat_greeting_max_completion_tokens(),
+                    temperature=0.7,
                 )
-
-                response_text = response.choices[0].message.content.strip()
                 console.print(f"[dim]DEBUG: Got greeting response: '{response_text[:30]}...'[/dim]")
 
                 # Add the assistant's response to the conversation history
@@ -1740,6 +1723,7 @@ Extract up to 2 memories, prioritizing stable facts over temporary intent.
 
                     # Format the context
                     context_str = self.format_context(keyword_results)
+                    self.last_sources = _sources_from_results(keyword_results)
 
                     # Get response from LLM
                     messages = self._prepare_messages_for_llm(query, context_str, is_followup)
@@ -1765,14 +1749,12 @@ Extract up to 2 memories, prioritizing stable facts over temporary intent.
 
         Return only the entities as a comma-separated list. Limit to 3-5 most important entities."""
 
-                    entity_response = self.client.chat.completions.create(
+                    entities = self.llm.complete(
+                        [{"role": "user", "content": entity_prompt}],
                         model=self.model,
-                        messages=[{"role": "user", "content": entity_prompt}],
-                        temperature=_openai_chat_temperature(self.model, 0.3),
-                        **_openai_chat_token_kwargs(self.model, 100),
+                        max_tokens=100,
+                        temperature=0.3,
                     )
-
-                    entities = entity_response.choices[0].message.content.strip()
                     console.print(f"[blue]Extracted entities from previous response: {entities}[/blue]")
 
                     # Create an enhanced query combining the original query with the entities
@@ -1836,6 +1818,7 @@ Extract up to 2 memories, prioritizing stable facts over temporary intent.
         # Format the context
         context = self.format_context(results) if use_crawl_context else ""
         has_rag_hits = bool(results) and ("NO RELEVANT DATABASE RESULTS" not in context)
+        self.last_sources = _sources_from_results(results) if has_rag_hits else []
 
         # Add more detailed logging about search results
         if VERBOSE_OUTPUT:
@@ -2439,19 +2422,16 @@ If there is no relevant information, respond with "No relevant information found
 """
 
             # Use a smaller, faster model for this analysis
-            analysis_model = os.getenv("CHAT_MODEL", "gpt-4o-mini")
+            analysis_model = self.model
 
             # Get a response from the LLM with a timeout
-            response = self.client.chat.completions.create(
+            analysis = self.llm.complete(
+                [{"role": "user", "content": prompt}],
                 model=analysis_model,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=_openai_chat_temperature(analysis_model, 0.3),
-                **_openai_chat_token_kwargs(analysis_model, 500),
-                timeout=10  # 10 second timeout
+                max_tokens=500,
+                temperature=0.3,
+                timeout=30,
             )
-
-            # Extract the response text
-            analysis = response.choices[0].message.content
 
             if analysis and analysis != "No relevant information found.":
                 console.print(f"[blue]Found relevant information in conversation history[/blue]")
@@ -2605,16 +2585,26 @@ If there is no relevant information, respond with "No relevant information found
         console.print(f"[dim]DEBUG: _get_llm_response called with {len(messages)} messages[/dim]")
 
         try:
-            # Get a response from the LLM
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                temperature=_openai_chat_temperature(self.model, 0.7),
-                **_openai_chat_token_kwargs(self.model, _chat_max_completion_tokens()),
-            )
-
-            # Extract the response text
-            response_text = response.choices[0].message.content
+            sink = getattr(self, "token_sink", None)
+            if sink is not None:
+                # Streaming (API /chat/stream): forward tokens as they arrive.
+                parts: List[str] = []
+                for token in self.llm.stream(
+                    messages,
+                    model=self.model,
+                    max_tokens=_chat_max_completion_tokens(),
+                    temperature=0.7,
+                ):
+                    parts.append(token)
+                    sink(token)
+                response_text = "".join(parts)
+            else:
+                response_text = self.llm.complete(
+                    messages,
+                    model=self.model,
+                    max_tokens=_chat_max_completion_tokens(),
+                    temperature=0.7,
+                )
             console.print(f"[dim]DEBUG: Got LLM response: '{response_text[:30]}...'[/dim]")
 
             return response_text

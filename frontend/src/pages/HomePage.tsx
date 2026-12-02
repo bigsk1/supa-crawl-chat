@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import {
   ChatBubbleLeftRightIcon,
   MagnifyingGlassIcon,
@@ -48,12 +48,12 @@ const HomePage = () => {
           >
             <h1 className={`text-3xl sm:text-4xl font-extrabold tracking-tight transition-all duration-300 ease-in-out ${
               isHovered 
-                ? 'bg-clip-text text-transparent bg-gradient-to-r from-primary-500 to-primary-700 dark:from-primary-400 dark:to-primary-600 scale-105' 
+                ? 'bg-clip-text text-transparent bg-linear-to-r from-primary-500 to-primary-700 dark:from-primary-400 dark:to-primary-600 scale-105' 
                 : 'text-gray-900 dark:text-white'
             }`}>
               Welcome to Supa Crawl Chat
             </h1>
-            <div className={`h-1 bg-gradient-to-r from-primary-500 to-primary-700 dark:from-primary-400 dark:to-primary-600 mt-2 transition-all duration-300 ease-in-out ${
+            <div className={`h-1 bg-linear-to-r from-primary-500 to-primary-700 dark:from-primary-400 dark:to-primary-600 mt-2 transition-all duration-300 ease-in-out ${
               isHovered ? 'w-full opacity-100' : 'w-0 opacity-0'
             }`}></div>
           </div>
@@ -73,7 +73,7 @@ const HomePage = () => {
                 <div className="card h-full flex flex-col justify-between transition-all duration-200 hover:shadow-lg dark:hover:shadow-dark p-6">
                   <div className="space-y-4">
                     <div className="flex items-center">
-                      <div className="flex-shrink-0 p-2 bg-primary-50 dark:bg-primary-900/20 rounded-lg">
+                      <div className="shrink-0 p-2 bg-primary-50 dark:bg-primary-900/20 rounded-lg">
                         <feature.icon
                           className="h-8 w-8 text-primary-600 dark:text-primary-400"
                           aria-hidden="true"

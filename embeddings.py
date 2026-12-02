@@ -2,14 +2,14 @@ import os
 import time
 import tiktoken
 from typing import List, Dict, Any, Optional
-from openai import OpenAI
+from llm import embedding_model, embedding_request_kwargs, get_embedding_client
 from dotenv import load_dotenv
 
 # Load environment variables
 load_dotenv()
 
 class EmbeddingGenerator:
-    """Class for generating embeddings using OpenAI's API."""
+    """Generates embeddings with the configured embedding provider (see llm.py)."""
     
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None):
         """Initialize the embedding generator.
@@ -18,26 +18,11 @@ class EmbeddingGenerator:
             api_key: OpenAI API key. Defaults to environment variable.
             model: The embedding model to use. Defaults to environment variable.
         """
-        self.api_key = api_key or os.getenv("OPENAI_API_KEY")
-        self.model = model or os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
-        
-        if not self.api_key:
-            raise ValueError("OpenAI API key not provided and not found in environment variables.")
-        
-        try:
-            # Try to initialize the client with the standard parameters
-            self.client = OpenAI(api_key=self.api_key)
-        except TypeError as e:
-            # If there's an error about unexpected keyword arguments, try a different approach
-            if "unexpected keyword argument" in str(e):
-                print(f"Warning: {e}. Trying alternative initialization.")
-                # Initialize without the problematic parameter
-                import httpx
-                http_client = httpx.Client()
-                self.client = OpenAI(api_key=self.api_key, http_client=http_client)
-            else:
-                raise
-        
+        # Provider (openai / ollama / openai_compatible) and model come from llm.py env config.
+        self.model = model or embedding_model()
+        self.client = get_embedding_client()
+        self._request_kwargs = embedding_request_kwargs(self.model)
+
         # Initialize tokenizer for the embedding model
         # text-embedding-3-small uses cl100k_base encoding
         self.tokenizer = tiktoken.get_encoding("cl100k_base")
@@ -58,6 +43,31 @@ class EmbeddingGenerator:
         """
         return len(self.tokenizer.encode(text))
     
+    def _embed(self, inputs: List[str], attempts: int = 4) -> List[List[float]]:
+        """One embeddings call with backoff on rate limits; validates vector size."""
+        delay = 2.0
+        for attempt in range(1, attempts + 1):
+            try:
+                response = self.client.embeddings.create(
+                    model=self.model, input=inputs, **self._request_kwargs
+                )
+                break
+            except Exception as e:
+                if "rate limit" in str(e).lower() and attempt < attempts:
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                raise
+        vectors = [item.embedding for item in response.data]
+        expected = self._request_kwargs.get("dimensions") or int(os.getenv("EMBEDDING_DIMENSIONS", "1536"))
+        if vectors and len(vectors[0]) != expected:
+            raise ValueError(
+                f"Embedding model {self.model} returned {len(vectors[0])} dimensions but the "
+                f"database expects {expected}. Set EMBEDDING_DIMENSIONS to match (fresh database), "
+                f"or pick a model with {expected} dimensions."
+            )
+        return vectors
+
     def generate_embedding(self, text: str) -> List[float]:
         """Generate an embedding for a single text.
         
@@ -77,17 +87,9 @@ class EmbeddingGenerator:
         # If text is within token limit, generate embedding directly
         if token_count <= self.max_tokens:
             try:
-                response = self.client.embeddings.create(
-                    model=self.model,
-                    input=text
-                )
-                return response.data[0].embedding
+                return self._embed([text])[0]
             except Exception as e:
                 print(f"Error generating embedding: {e}")
-                # Implement exponential backoff for rate limits
-                if "rate limit" in str(e).lower():
-                    time.sleep(5)
-                    return self.generate_embedding(text)
                 raise
         else:
             # Text exceeds token limit, use a chunking strategy
@@ -108,16 +110,9 @@ class EmbeddingGenerator:
             print(f"Using first {self.max_tokens} tokens for embedding generation")
             
             try:
-                response = self.client.embeddings.create(
-                    model=self.model,
-                    input=first_chunk
-                )
-                return response.data[0].embedding
+                return self._embed([first_chunk])[0]
             except Exception as e:
                 print(f"Error generating embedding for chunked text: {e}")
-                if "rate limit" in str(e).lower():
-                    time.sleep(5)
-                    return self.generate_embedding(first_chunk)
                 raise
     
     def generate_batch_embeddings(self, texts: List[str], 
@@ -164,17 +159,14 @@ class EmbeddingGenerator:
                     processed_batch.append(text)
             
             try:
-                response = self.client.embeddings.create(
-                    model=self.model,
-                    input=processed_batch
-                )
-                
+                vectors = self._embed(processed_batch)
+
                 # Create a list of None values for this batch
                 batch_embeddings = [None] * len(batch)
-                
+
                 # Fill in the embeddings for valid texts
-                for idx, embedding_data in zip(valid_indices, response.data):
-                    batch_embeddings[idx] = embedding_data.embedding
+                for idx, vector in zip(valid_indices, vectors):
+                    batch_embeddings[idx] = vector
                 
                 all_embeddings.extend(batch_embeddings)
                 
@@ -184,13 +176,7 @@ class EmbeddingGenerator:
                 
             except Exception as e:
                 print(f"Error generating batch embeddings: {e}")
-                # Implement exponential backoff for rate limits
-                if "rate limit" in str(e).lower():
-                    time.sleep(5)
-                    # Retry this batch
-                    i -= batch_size
-                else:
-                    # For other errors, add None for each text in this batch
-                    all_embeddings.extend([None] * len(batch))
+                # _embed already retried rate limits; mark this batch as failed.
+                all_embeddings.extend([None] * len(batch))
         
         return all_embeddings 

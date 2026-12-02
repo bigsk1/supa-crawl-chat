@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID } from '@/lib/utils';
 import { apiService } from '@/api/apiService';
 import { useAuth } from '@/context/AuthContext';
 
@@ -38,7 +38,7 @@ const PREFERENCE_KEYWORDS = [
 const createNewProfile = (): UserProfile => {
   return {
     ...defaultUserProfile,
-    id: uuidv4(),
+    id: randomUUID(),
   };
 };
 
@@ -82,7 +82,7 @@ export const UserProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return {
           ...prev,
           name: defaultUserId,
-          id: prev.id || uuidv4(),
+          id: prev.id || randomUUID(),
         };
       });
     })();

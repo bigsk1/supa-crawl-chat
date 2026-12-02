@@ -880,21 +880,13 @@ curl -X 'DELETE' \
 
 ## Docker Deployment
 
-The API can be deployed using Docker. Two Docker Compose files are provided:
-
-1. **Standard Deployment:**
+From the repository root:
 
 ```bash
-docker-compose -f docker/docker-compose.yml up -d
+docker compose up -d --build
 ```
 
-2. **Integrated Crawl4AI Deployment:**
-
-```bash
-docker-compose -f docker/crawl4ai-docker-compose.yml up -d
-```
-
-The integrated deployment starts both the API and Crawl4AI services in separate containers, with the API configured to connect to the Crawl4AI service.
+This starts the API (`:8001`), the UI (`:3001`), and whichever optional services `COMPOSE_PROFILES` in `.env` selects (`pgvector`, `crawl4ai`, `supabase`, `mcp`, `explorer`). See the main README's Quick start section.
 
 ## Troubleshooting
 

@@ -156,6 +156,30 @@ and web context for a plain model response.
 
 ---
 
+## Streaming chat (`POST /api/chat/stream`)
+
+Same body (`message`, `session_id`, `user_id`, `profile`) and query parameters (`context_mode`, `model`, `result_limit`, `similarity_threshold`, `include_context`) as `POST /api/chat`. The response is `text/event-stream`:
+
+```text
+event: status
+data: {"stage": "retrieving"}
+
+event: status
+data: {"stage": "generating", "session_id": "demo"}
+
+event: token
+data: {"t": "To pass a "}
+
+...
+
+event: done
+data: {"response": "...", "session_id": "demo", "sources": [{"n": 1, "url": "...", "title": "...", "site_name": "...", "page_id": 42, "score": 0.53, "snippet": "..."}], "model": "...", ...}
+```
+
+On failure an `event: error` with `{"detail": "..."}` is sent instead of `done`. An invalid `context_mode` is a plain `400` before the stream opens. Both chat endpoints now include `sources` (the crawled pages the answer was grounded on, numbered in prompt order) and `model`.
+
+`GET /api/health` also reports `migrations` (applied and pending) and `llm` (active provider and models; no secrets).
+
 ## Related documentation
 
 - [SYSTEM_FLOWS.md](./SYSTEM_FLOWS.md) — architecture, search/chat behavior, frontend overview.

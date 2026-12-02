@@ -315,7 +315,7 @@ const NotificationCenter: React.FC<NotificationCenterProps> = () => {
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative text-gray-300 hover:text-white hover:bg-white/[0.06]">
+        <Button variant="ghost" size="icon" className="relative text-gray-300 hover:text-white hover:bg-white/6">
           <Bell className="h-5 w-5" />
           {unreadCount > 0 && (
             <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-primary" />

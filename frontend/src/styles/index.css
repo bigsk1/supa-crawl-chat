@@ -1,6 +1,151 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+@import 'tw-animate-css';
+
+@plugin '@tailwindcss/typography';
+
+/* Class-based dark mode (ThemeContext toggles `.dark` on <html>) */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+  Theme tokens (migrated from tailwind.config.js).
+  `inline` so utilities reference the HSL vars directly and pick up the
+  `.dark` overrides defined in the base layer below.
+*/
+@theme inline {
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+}
+
+@theme {
+  --color-primary-50: #f0f9ff;
+  --color-primary-100: #e0f2fe;
+  --color-primary-200: #bae6fd;
+  --color-primary-300: #7dd3fc;
+  --color-primary-400: #38bdf8;
+  --color-primary-500: #0ea5e9;
+  --color-primary-600: #0284c7;
+  --color-primary-700: #0369a1;
+  --color-primary-800: #075985;
+  --color-primary-900: #0c4a6e;
+  --color-primary-950: #082f49;
+
+  --color-secondary-50: #f8fafc;
+  --color-secondary-100: #f1f5f9;
+  --color-secondary-200: #e2e8f0;
+  --color-secondary-300: #cbd5e1;
+  --color-secondary-400: #94a3b8;
+  --color-secondary-500: #64748b;
+  --color-secondary-600: #475569;
+  --color-secondary-700: #334155;
+  --color-secondary-800: #1e293b;
+  --color-secondary-900: #0f172a;
+  --color-secondary-950: #020617;
+
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+
+  --animate-accordion-down: accordion-down 0.2s ease-out;
+  --animate-accordion-up: accordion-up 0.2s ease-out;
+
+  @keyframes accordion-down {
+    from { height: 0; }
+    to { height: var(--radix-accordion-content-height); }
+  }
+  @keyframes accordion-up {
+    from { height: var(--radix-accordion-content-height); }
+    to { height: 0; }
+  }
+}
+
+/* v3 `container` options: centered, 2rem padding, 1400px max at 2xl */
+@utility container {
+  margin-inline: auto;
+  padding-inline: 2rem;
+  @media (width >= 96rem) {
+    max-width: 1400px;
+  }
+}
+
+/* v3 compatibility: pointer cursor on buttons, gray-400 placeholders */
+@layer base {
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
+  }
+}
+
+/*
+  The default border color has changed to `currentcolor` in Tailwind CSS v4,
+  so we've added these compatibility styles to make sure everything still
+  looks the same as it did with Tailwind CSS v3.
+
+  If we ever want to remove these styles, we need to add an explicit border
+  color utility to any element that depends on these defaults.
+*/
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentcolor);
+  }
+}
+
+@utility btn {
+  @apply px-4 py-2 rounded-md font-medium transition-colors duration-200 focus:outline-hidden focus:ring-2 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+@utility btn-primary {
+  @apply btn bg-primary text-primary-foreground hover:bg-primary/90 focus:ring-primary/50;
+}
+
+@utility btn-secondary {
+  @apply btn bg-secondary text-secondary-foreground hover:bg-secondary/90 focus:ring-secondary/50;
+}
+
+@utility btn-outline {
+  @apply btn border border-input bg-background hover:bg-accent hover:text-accent-foreground focus:ring-primary/50;
+}
+
+@utility card {
+  @apply bg-card rounded-lg shadow-xs border border-border text-card-foreground;
+}
+
+@utility input {
+  @apply block w-full px-3 py-2 border border-input bg-background rounded-md shadow-xs placeholder-muted-foreground focus:outline-hidden focus:ring-primary/50 focus:border-primary/50 text-foreground;
+}
+
+@utility textarea {
+  @apply block w-full px-3 py-2 border border-input bg-background rounded-md shadow-xs placeholder-muted-foreground focus:outline-hidden focus:ring-primary/50 focus:border-primary/50 text-foreground;
+}
 
 @layer base {
   :root {
@@ -65,52 +210,27 @@
   }
 }
 
-@layer components {
-  .btn {
-    @apply px-4 py-2 rounded-md font-medium transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed;
-  }
-  
-  .btn-primary {
-    @apply btn bg-primary text-primary-foreground hover:bg-primary/90 focus:ring-primary/50;
-  }
-  
-  .btn-secondary {
-    @apply btn bg-secondary text-secondary-foreground hover:bg-secondary/90 focus:ring-secondary/50;
-  }
-  
-  .btn-outline {
-    @apply btn border border-input bg-background hover:bg-accent hover:text-accent-foreground focus:ring-primary/50;
-  }
-  
-  .card {
-    @apply bg-card rounded-lg shadow-sm border border-border text-card-foreground;
-  }
-  
-  .input {
-    @apply block w-full px-3 py-2 border border-input bg-background rounded-md shadow-sm placeholder-muted-foreground focus:outline-none focus:ring-primary/50 focus:border-primary/50 text-foreground;
-  }
-  
-  .textarea {
-    @apply block w-full px-3 py-2 border border-input bg-background rounded-md shadow-sm placeholder-muted-foreground focus:outline-none focus:ring-primary/50 focus:border-primary/50 text-foreground;
-  }
-}
-
 /* Mobile optimizations */
 @media (max-width: 640px) {
   .card {
-    @apply rounded-md shadow-sm;
+    @apply rounded-md shadow-xs;
   }
   
   .btn {
     @apply px-3 py-1.5 text-sm;
   }
-  
-  h1 {
-    @apply text-xl;
-  }
-  
-  h2 {
-    @apply text-lg;
+}
+
+/* Element defaults live in the base layer so text-* utilities still win (as in v3) */
+@layer base {
+  @media (max-width: 640px) {
+    h1 {
+      @apply text-xl;
+    }
+
+    h2 {
+      @apply text-lg;
+    }
   }
 }
 
@@ -176,12 +296,12 @@
 }
 
 /* Border color overrides */
-.border-white\/\[0\.05\] {
+.border-white\/5 {
   @apply border-border;
 }
 
 /* Hover state overrides */
-.hover\:bg-white\/\[0\.06\] {
+.hover\:bg-white\/6 {
   @apply hover:bg-accent;
 }
 
@@ -227,7 +347,7 @@
 
 /* Tooltip styling */
 [data-radix-popper-content-wrapper] {
-  @apply z-50 !important;
+  @apply z-50!;
 }
 
 /* Tooltips must stack above Select/Dropdown poppers (also z-50) */
@@ -715,6 +835,20 @@
 .dark .notification-item[data-type="info"] {
   background-color: rgba(59, 130, 246, 0.1) !important;
   border-left: 3px solid #3b82f6 !important;
+}
+
+/* Typography theme carry-overs from the v3 tailwind.config.js `typography` block */
+.prose {
+  max-width: none;
+}
+
+.prose code::before,
+.prose code::after {
+  content: none;
+}
+
+.prose a:hover {
+  color: var(--color-primary-600);
 }
 
 /* User Guide Prose Styling */

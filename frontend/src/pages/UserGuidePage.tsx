@@ -126,7 +126,7 @@ const UserGuidePage: React.FC = () => {
 
   return (
     <div className="container mx-auto py-6 max-w-5xl">
-      <div className="bg-card rounded-lg p-6 shadow-sm mb-6">
+      <div className="bg-card rounded-lg p-6 shadow-xs mb-6">
         <h1 className="text-3xl font-bold mb-4">User Guide</h1>
         <p className="text-muted-foreground">
           How Supa Crawl Chat fits together: crawl, search, chat, and preferences. For full HTTP details, use{' '}
@@ -149,7 +149,7 @@ const UserGuidePage: React.FC = () => {
 
         {Object.entries(sections).map(([key, content]) => (
           <TabsContent key={key} value={key} className="mt-0">
-            <Card className={`p-6 ${isDark ? 'bg-background' : 'bg-card'} shadow-sm`}>
+            <Card className={`p-6 ${isDark ? 'bg-background' : 'bg-card'} shadow-xs`}>
               <div className="prose dark:prose-invert max-w-none">
                 <ReactMarkdown remarkPlugins={[remarkGfm]} components={renderers}>
                   {content}
