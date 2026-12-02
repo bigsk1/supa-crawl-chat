@@ -1,7 +1,13 @@
 from fastapi import APIRouter, Body, Query, HTTPException, status, Path, Depends
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import StreamingResponse
 from typing import List, Dict, Any, Optional
+from dataclasses import dataclass, field
 from pydantic import BaseModel
+import asyncio
+import json
 import os
+import threading
 import time
 import uuid
 
@@ -55,6 +61,9 @@ class ChatResponse(BaseModel):
     brave_used: bool = False
     brave_sources: Optional[List[Dict[str, Any]]] = None
     brave_preview: Optional[str] = None
+    # Crawled pages the answer was grounded on, numbered in prompt order.
+    sources: Optional[List[Dict[str, Any]]] = None
+    model: Optional[str] = None
 
 class ProfileResponse(BaseModel):
     name: str
@@ -165,6 +174,192 @@ def get_chat_bot(
             detail=f"Error initializing ChatBot: {str(e)}"
         )
 
+@dataclass
+class _ChatTurn:
+    """Everything prepared before the LLM call, shared by /chat and /chat/stream."""
+
+    chat_bot: Any
+    session_id: str
+    context_mode: str
+    use_indexed_context: bool
+    is_greeting: bool
+    context: Optional[List[Dict[str, Any]]] = None
+    brave_used: bool = False
+    brave_chars: int = 0
+    brave_sources: Optional[List[Dict[str, Any]]] = None
+    brave_preview: Optional[str] = None
+    t0: float = field(default_factory=time.perf_counter)
+
+
+def _prepare_turn(
+    chat_request: "ChatRequest",
+    *,
+    model: Optional[str],
+    result_limit: Optional[int],
+    similarity_threshold: Optional[float],
+    include_context: bool,
+    context_mode: str,
+) -> _ChatTurn:
+    """Blocking setup (DB, embeddings, Brave): run in a worker thread."""
+    context_mode = normalize_context_mode(context_mode)
+    use_indexed_context = include_context and context_mode != "none"
+    allow_brave_context = context_mode in {"auto", "web"}
+    force_brave_context = context_mode == "web"
+
+    session_id = chat_request.session_id or str(uuid.uuid4())
+    chat_bot = get_chat_bot(
+        model=model,
+        result_limit=result_limit,
+        similarity_threshold=similarity_threshold,
+        session_id=session_id,
+        user_id=chat_request.user_id,
+        profile=chat_request.profile or "default",
+    )
+
+    # First message in a session should be about crawled sites, not random topics
+    is_first_message = False
+    try:
+        chat_bot.load_conversation_history()
+        is_first_message = len(chat_bot.conversation_history) <= 1  # Only the system message or empty
+    except Exception as history_error:
+        logger.warning("load_conversation_history: %s", history_error)
+        is_first_message = True
+
+    is_greeting = chat_bot.should_skip_crawl_rag_for_message(chat_request.message)
+    is_inventory_query = is_local_inventory_query(chat_request.message)
+    turn = _ChatTurn(
+        chat_bot=chat_bot,
+        session_id=session_id,
+        context_mode=context_mode,
+        use_indexed_context=use_indexed_context,
+        is_greeting=is_greeting,
+    )
+
+    # Retrieval here feeds the Brave decision and the legacy `context` payload;
+    # get_response() runs its own grounded retrieval for the prompt.
+    if use_indexed_context and not is_greeting and not is_inventory_query:
+        try:
+            turn.context = chat_bot.search_for_context(chat_request.message)
+        except Exception as search_error:
+            logger.exception("search_for_context failed: %s", search_error)
+            turn.context = None
+
+    if use_indexed_context and is_first_message and not is_greeting and not is_inventory_query:
+        try:
+            sites = chat_bot.crawler.db_client.get_all_sites()
+            site_names = [site.get("name", "Unknown") for site in sites]
+            if site_names:
+                sites_str = ", ".join(site_names)
+                chat_bot.add_system_message(
+                    f"This is the first message in the conversation. You are a helpful assistant that specializes in providing information about the user's crawled sites: {sites_str}. "
+                    f"Your primary purpose is to help the user find and understand information from their crawled content. "
+                    f"In your greeting, focus on the user's crawled sites and how you can help them find information. "
+                    f"Do not mention unrelated topics like gardening, cooking, or ancient civilizations unless the user asks about them. "
+                    f"Suggest that the user can ask specific questions about their crawled sites.",
+                    metadata={"llm_inject": True},
+                )
+        except Exception:
+            chat_bot.add_system_message(
+                "This is the first message in the conversation. You are a helpful assistant that specializes in providing information about the user's crawled sites. "
+                "Your primary purpose is to help the user find and understand information from their crawled content. "
+                "In your greeting, focus on the user's crawled sites and how you can help them find information. "
+                "Do not mention unrelated topics unless the user asks about them.",
+                metadata={"llm_inject": True},
+            )
+
+    # Optional Brave Search LLM Context (web grounding) — BRAVE_API_KEY + BRAVE_WEB_CONTEXT
+    if allow_brave_context and not is_greeting and not is_inventory_query:
+        try:
+            brave_mode = "always" if force_brave_context else (os.getenv("BRAVE_WEB_CONTEXT") or "when_empty").strip()
+            weak_thr = float(os.getenv("BRAVE_WEAK_THRESHOLD", "0.35"))
+            ctx_list = turn.context if isinstance(turn.context, list) else None
+            if should_merge_brave(
+                brave_mode,
+                ctx_list,
+                weak_threshold=weak_thr,
+                user_message=chat_request.message,
+            ):
+                brave_data = fetch_llm_context(chat_request.message)
+                if brave_data:
+                    g = brave_data.get("grounding") or {}
+                    gen = g.get("generic") if isinstance(g, dict) else None
+                    has_grounding = isinstance(gen, list) and len(gen) > 0
+                    has_sources = bool(
+                        isinstance(brave_data.get("sources"), dict) and brave_data["sources"]
+                    )
+                    if has_grounding or has_sources:
+                        block = format_grounding_for_prompt(brave_data)
+                        if block:
+                            turn.brave_chars = len(block)
+                            ui = brave_ui_payload(block, brave_data)
+                            turn.brave_preview = ui["preview"]
+                            turn.brave_sources = ui["sources"]
+                            chat_bot.add_system_message(
+                                "Supplemental web context from Brave Search (verify facts; prefer the user's crawled "
+                                "sources when both apply). Use [link text](URL) when citing URLs.\n\n"
+                                + block,
+                                metadata={"llm_inject": True, "source": "brave_web"},
+                            )
+                            turn.brave_used = True
+        except Exception as brave_err:
+            logger.warning("Brave LLM Context skipped: %s", brave_err)
+
+    return turn
+
+
+def _run_response(turn: _ChatTurn, message: str) -> str:
+    try:
+        return turn.chat_bot.get_response(message, use_crawl_context=turn.use_indexed_context)
+    except Exception as response_error:
+        logger.exception("get_response failed: %s", response_error)
+        return f"I'm sorry, but I encountered an error processing your request. Error details: {str(response_error)}"
+
+
+def _response_payload(turn: _ChatTurn, chat_request: "ChatRequest", response: str) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {
+        "response": response,
+        "session_id": turn.session_id,
+        "user_id": chat_request.user_id,
+        "context_mode": turn.context_mode,
+        "brave_used": turn.brave_used,
+        "brave_sources": turn.brave_sources,
+        "brave_preview": turn.brave_preview,
+        "sources": getattr(turn.chat_bot, "last_sources", None) or [],
+        "model": getattr(turn.chat_bot, "model", None),
+    }
+    if turn.context and not turn.is_greeting:
+        payload["context"] = turn.context
+    return payload
+
+
+def _log_turn(turn: _ChatTurn, chat_request: "ChatRequest", include_context: bool, response: str, streamed: bool) -> None:
+    elapsed_ms = int((time.perf_counter() - turn.t0) * 1000)
+    ctx_n = len(turn.context) if isinstance(turn.context, list) else 0
+    logger.info(
+        "chat_ok session=%s user=%s profile=%s greeting=%s include_ctx=%s context_mode=%s ctx_items=%s "
+        "brave=%s brave_chars=%s msg_chars=%s reply_chars=%s stream=%s ms=%s",
+        turn.session_id,
+        chat_request.user_id or "-",
+        chat_request.profile or "default",
+        turn.is_greeting,
+        include_context,
+        turn.context_mode,
+        ctx_n,
+        turn.brave_used,
+        turn.brave_chars,
+        len(chat_request.message or ""),
+        len(response or ""),
+        streamed,
+        elapsed_ms,
+    )
+
+
+_CONTEXT_MODE_DESCRIPTION = (
+    "Context source routing: auto uses indexed crawls plus configured web fallback; "
+    "indexed uses only crawled content; web forces Brave web context; none disables all context."
+)
+
+
 @router.post("", response_model=ChatResponse)
 async def chat(
     chat_request: ChatRequest = Body(...),
@@ -172,203 +367,156 @@ async def chat(
     result_limit: Optional[int] = Query(None, description="Maximum number of search results"),
     similarity_threshold: Optional[float] = Query(None, description="Similarity threshold (0-1)"),
     include_context: bool = Query(True, description="When true, run vector search for RAG context (skipped for greetings)"),
-    context_mode: str = Query(
-        "auto",
-        description=(
-            "Context source routing: auto uses indexed crawls plus configured web fallback; "
-            "indexed uses only crawled content; web forces Brave web context; none disables all context."
-        ),
-    ),
+    context_mode: str = Query("auto", description=_CONTEXT_MODE_DESCRIPTION),
     include_history: bool = Query(False, description="Include conversation history in the response"),
 ):
     """
-    Send a message to the chat bot and get a response.
-
-    - **message**: The user's message
-    - **session_id**: Session ID for persistent conversations
-    - **user_id**: User ID for tracking conversations
-    - **profile**: Profile to use
+    Send a message to the chat bot and get a complete response.
+    For token-by-token output use POST /api/chat/stream.
     """
-    t0 = time.perf_counter()
-    brave_used = False
-    brave_chars = 0
-    brave_sources: Optional[List[Dict[str, Any]]] = None
-    brave_preview: Optional[str] = None
     try:
-        context_mode = normalize_context_mode(context_mode)
-        use_indexed_context = include_context and context_mode != "none"
-        allow_brave_context = context_mode in {"auto", "web"}
-        force_brave_context = context_mode == "web"
-
-        # Generate a session ID if not provided
-        session_id = chat_request.session_id or str(uuid.uuid4())
-
-        # Initialize ChatBot
-        chat_bot = get_chat_bot(
+        turn = await run_in_threadpool(
+            _prepare_turn,
+            chat_request,
             model=model,
             result_limit=result_limit,
             similarity_threshold=similarity_threshold,
-            session_id=session_id,
-            user_id=chat_request.user_id,
-            profile=chat_request.profile or "default"
+            include_context=include_context,
+            context_mode=context_mode,
         )
+        response = await run_in_threadpool(_run_response, turn, chat_request.message)
+        chat_response = _response_payload(turn, chat_request, response)
 
-        # First message in a session should be about crawled sites, not random topics
-        is_first_message = False
-        try:
-            chat_bot.load_conversation_history()
-            is_first_message = len(chat_bot.conversation_history) <= 1  # Only the system message or empty
-        except Exception as history_error:
-            logger.warning("load_conversation_history: %s", history_error)
-            is_first_message = True
-
-        is_greeting = chat_bot.should_skip_crawl_rag_for_message(chat_request.message)
-        is_inventory_query = is_local_inventory_query(chat_request.message)
-
-        # For true greetings, skip retrieval. Otherwise pull RAG context so we can echo it
-        # in the response payload (the main prompt path inside get_response() also retrieves).
-        context = None
-        if use_indexed_context and not is_greeting and not is_inventory_query:
-            try:
-                context = chat_bot.search_for_context(chat_request.message)
-            except Exception as search_error:
-                logger.exception("search_for_context failed: %s", search_error)
-                context = None
-
-        # Modify the system prompt for the first message to focus on crawled sites
-        if use_indexed_context and is_first_message and not is_greeting and not is_inventory_query:
-            # Get all available sites to mention in the greeting
-            try:
-                sites = chat_bot.crawler.db_client.get_all_sites()
-                site_names = [site.get("name", "Unknown") for site in sites]
-
-                if site_names:
-                    sites_str = ", ".join(site_names)
-                    chat_bot.add_system_message(
-                        f"This is the first message in the conversation. You are a helpful assistant that specializes in providing information about the user's crawled sites: {sites_str}. "
-                        f"Your primary purpose is to help the user find and understand information from their crawled content. "
-                        f"In your greeting, focus on the user's crawled sites and how you can help them find information. "
-                        f"Do not mention unrelated topics like gardening, cooking, or ancient civilizations unless the user asks about them. "
-                        f"Suggest that the user can ask specific questions about their crawled sites.",
-                        metadata={"llm_inject": True},
-                    )
-            except:
-                # If we can't get sites, still avoid random topics
-                chat_bot.add_system_message(
-                    "This is the first message in the conversation. You are a helpful assistant that specializes in providing information about the user's crawled sites. "
-                    "Your primary purpose is to help the user find and understand information from their crawled content. "
-                    "In your greeting, focus on the user's crawled sites and how you can help them find information. "
-                    "Do not mention unrelated topics unless the user asks about them.",
-                    metadata={"llm_inject": True},
-                )
-
-        # The strong "prioritize crawled sites" instruction is now injected inside
-        # ChatBot._prepare_messages_for_llm so the CLI and API grounded the same way.
-
-        # Optional Brave Search LLM Context (web grounding) — BRAVE_API_KEY + BRAVE_WEB_CONTEXT
-        if allow_brave_context and not is_greeting and not is_inventory_query:
-            try:
-                brave_mode = "always" if force_brave_context else (os.getenv("BRAVE_WEB_CONTEXT") or "when_empty").strip()
-                weak_thr = float(os.getenv("BRAVE_WEAK_THRESHOLD", "0.35"))
-                ctx_list = context if isinstance(context, list) else None
-                if should_merge_brave(
-                    brave_mode,
-                    ctx_list,
-                    weak_threshold=weak_thr,
-                    user_message=chat_request.message,
-                ):
-                    brave_data = fetch_llm_context(chat_request.message)
-                    if brave_data:
-                        g = brave_data.get("grounding") or {}
-                        gen = g.get("generic") if isinstance(g, dict) else None
-                        has_grounding = isinstance(gen, list) and len(gen) > 0
-                        has_sources = bool(
-                            isinstance(brave_data.get("sources"), dict) and brave_data["sources"]
-                        )
-                        if has_grounding or has_sources:
-                            block = format_grounding_for_prompt(brave_data)
-                            if block:
-                                brave_chars = len(block)
-                                ui = brave_ui_payload(block, brave_data)
-                                brave_preview = ui["preview"]
-                                brave_sources = ui["sources"]
-                                chat_bot.add_system_message(
-                                    "Supplemental web context from Brave Search (verify facts; prefer the user's crawled "
-                                    "sources when both apply). Use [link text](URL) when citing URLs.\n\n"
-                                    + block,
-                                    metadata={"llm_inject": True, "source": "brave_web"},
-                                )
-                                brave_used = True
-            except Exception as brave_err:
-                logger.warning("Brave LLM Context skipped: %s", brave_err)
-
-        # Get response
-        try:
-            response = chat_bot.get_response(
-                chat_request.message,
-                use_crawl_context=use_indexed_context,
-            )
-        except Exception as response_error:
-            logger.exception("get_response failed: %s", response_error)
-            response = f"I'm sorry, but I encountered an error processing your request. Error details: {str(response_error)}"
-
-        # Prepare the response
-        chat_response = {
-            "response": response,
-            "session_id": session_id,
-            "user_id": chat_request.user_id,
-            "context_mode": context_mode,
-            "brave_used": brave_used,
-            "brave_sources": brave_sources,
-            "brave_preview": brave_preview,
-        }
-
-        # Include context in the response only if it's not a greeting
-        if context and not is_greeting:
-            chat_response["context"] = context
-
-        # Include conversation history if requested
         if include_history:
-            # Load conversation history
-            chat_bot.load_conversation_history()
+            await run_in_threadpool(turn.chat_bot.load_conversation_history)
+            chat_response["conversation_history"] = [
+                Message(role=msg["role"], content=msg["content"], timestamp=msg.get("timestamp"))
+                for msg in turn.chat_bot.conversation_history
+            ]
 
-            # Convert to Message model
-            messages = []
-            for msg in chat_bot.conversation_history:
-                messages.append(Message(
-                    role=msg["role"],
-                    content=msg["content"],
-                    timestamp=msg.get("timestamp")
-                ))
-
-            chat_response["conversation_history"] = messages
-
-        elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        ctx_n = len(context) if isinstance(context, list) else (0 if context is None else 1)
-        logger.info(
-            "chat_ok session=%s user=%s profile=%s greeting=%s include_ctx=%s context_mode=%s ctx_items=%s "
-            "brave=%s brave_chars=%s msg_chars=%s reply_chars=%s ms=%s",
-            session_id,
-            chat_request.user_id or "-",
-            chat_request.profile or "default",
-            is_greeting,
-            include_context,
-            context_mode,
-            ctx_n,
-            brave_used,
-            brave_chars,
-            len(chat_request.message or ""),
-            len(response or ""),
-            elapsed_ms,
-        )
-
+        _log_turn(turn, chat_request, include_context, response, streamed=False)
         return chat_response
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("chat_failed session=%s: %s", chat_request.session_id, e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error in chat: {str(e)}"
         )
+
+
+# Streaming chat runs on its own worker thread per request; cap how many run at once so
+# parallel requests cannot exhaust threads, CPU or LLM quota.
+_STREAM_SLOTS = threading.BoundedSemaphore(max(1, int(os.getenv("CHAT_STREAM_MAX_CONCURRENT", "8"))))
+
+
+class _StreamCancelled(BaseException):
+    """Raised from the token sink when the client disconnects.
+
+    BaseException on purpose: ChatBot's broad ``except Exception`` handlers must not turn a
+    cancelled stream into a stored "sorry, an error occurred" reply.
+    """
+
+
+def _sse(event: str, data: Any) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+@router.post("/stream")
+async def chat_stream(
+    chat_request: ChatRequest = Body(...),
+    model: Optional[str] = Query(None, description="The model to use for chat"),
+    result_limit: Optional[int] = Query(None, description="Maximum number of search results"),
+    similarity_threshold: Optional[float] = Query(None, description="Similarity threshold (0-1)"),
+    include_context: bool = Query(True, description="When true, run vector search for RAG context"),
+    context_mode: str = Query("auto", description=_CONTEXT_MODE_DESCRIPTION),
+):
+    """
+    Streaming chat over Server-Sent Events. Events, in order:
+
+    - `status`  {"stage": "retrieving" | "generating"}
+    - `token`   {"t": "<text delta>"}  (repeated)
+    - `done`    the same payload POST /api/chat returns (response, sources, session_id, ...)
+    - `error`   {"detail": "..."} instead of `done` on failure
+    """
+    context_mode = normalize_context_mode(context_mode)  # 400 before the stream opens
+    if not _STREAM_SLOTS.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many chat streams in progress; retry shortly.",
+            headers={"Retry-After": "5"},
+        )
+    loop = asyncio.get_running_loop()
+    queue: "asyncio.Queue[tuple[str, Any]]" = asyncio.Queue()
+    cancelled = threading.Event()
+
+    def emit(event: str, data: Any) -> None:
+        if not cancelled.is_set():
+            loop.call_soon_threadsafe(queue.put_nowait, (event, data))
+
+    def worker() -> None:
+        try:
+            emit("status", {"stage": "retrieving"})
+            turn = _prepare_turn(
+                chat_request,
+                model=model,
+                result_limit=result_limit,
+                similarity_threshold=similarity_threshold,
+                include_context=include_context,
+                context_mode=context_mode,
+            )
+            emit("status", {"stage": "generating", "session_id": turn.session_id})
+            streamed = {"any": False}
+
+            def sink(token: str) -> None:
+                if cancelled.is_set():
+                    raise _StreamCancelled()  # stops the provider stream mid-generation
+                streamed["any"] = True
+                emit("token", {"t": token})
+
+            turn.chat_bot.token_sink = sink
+            response = _run_response(turn, chat_request.message)
+            turn.chat_bot.token_sink = None
+            if not streamed["any"] and response:
+                # Paths that answer without the streaming LLM call (e.g. greeting fast-path).
+                emit("token", {"t": response})
+            emit("done", _response_payload(turn, chat_request, response))
+            _log_turn(turn, chat_request, include_context, response, streamed=True)
+        except _StreamCancelled:
+            logger.info("chat_stream_cancelled session=%s (client disconnected)", chat_request.session_id)
+        except HTTPException as e:
+            emit("error", {"detail": e.detail})
+        except Exception as e:
+            logger.exception("chat_stream_failed session=%s: %s", chat_request.session_id, e)
+            emit("error", {"detail": f"Error in chat: {e}"})
+        finally:
+            _STREAM_SLOTS.release()
+            emit("__end__", None)
+
+    try:
+        threading.Thread(target=worker, name="chat-stream", daemon=True).start()
+    except Exception:
+        _STREAM_SLOTS.release()
+        raise
+
+    async def events():
+        try:
+            while True:
+                event, data = await queue.get()
+                if event == "__end__":
+                    break
+                yield _sse(event, data)
+        finally:
+            # Runs on normal completion and when the client disconnects (generator closed).
+            cancelled.set()
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
 
 @router.get("/defaults", response_model=ChatDefaultsResponse)
 async def chat_defaults():

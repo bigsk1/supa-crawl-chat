@@ -13,157 +13,85 @@ Seamlessly crawl websites, transform content into vector embeddings, and enable 
 
 ## ✨ Key Features
 
-- 🕷️ **High-Performance Web Crawling**
-  - Harness the power of Crawl4AI to efficiently index websites and sitemaps with configurable depth and scope
-  - Advanced crawling algorithms adapt to different website structures and content types for optimal data extraction
-  - Seamless handling of JavaScript-rendered content and dynamic websites
-
-- 🔍 **Advanced Semantic Search Engine**
-  - Leverage cutting-edge vector similarity and OpenAI embeddings for context-aware search capabilities
-  - Achieve up to 95% more relevant search results compared to traditional keyword-based approaches
-  - Fine-tuned ranking algorithms that understand semantic relationships between concepts
-
-- 📝 **AI-Powered Content Intelligence**
-  - Transform raw web content into structured, actionable data using terminal or UI.
-  - Generate human-quality titles, summaries, and site descriptions with remarkable accuracy
-  - Automatic content categorization and entity extraction for enhanced data organization
-
-- 📊 **Interactive Data Visualization**
-  - Explore your data ecosystem through an intuitive Streamlit-based interface
-  - Real-time analytics and insights into your content repository
-  - Customizable dashboards for monitoring crawl performance and content metrics
-
-- 🐳 **Scalable Deployment Architecture**
-  - Deploy with confidence using our Docker configurations:
-    - **Lightweight**: App-only deployment for integration with existing infrastructure
-    - **Standard**: App + Crawl4AI for complete content processing capabilities
-    - **Full-Stack**: End-to-end solution with App + Crawl4AI + Supabase for maximum autonomy
-
-- 🌐 **Comprehensive API Ecosystem**
-  - RESTful API with interactive OpenAPI docs (`/docs`); integration guide: **[docs/API.md](docs/API.md)**
-  - Optional authentication: `SUPA_API_AUTH` / `SUPA_API_KEY`, legacy `SCC_API_KEYS` / `API_KEYS`, and optional WebUI password + JWT (`WEBUI_PASSWORD`)
-  - Crawl URL validation (SSRF mitigation) with optional private-network overrides for trusted deployments
+- 🕷️ **Crawling with Crawl4AI 0.9** — websites and sitemaps, JavaScript-rendered pages, typed `BrowserConfig` / `CrawlerRunConfig` options, content cleanup and token-aware chunking. Bundled Crawl4AI container or your own hosted instance.
+- 🔍 **Hybrid semantic search** — pgvector **HNSW** vector search plus Postgres full-text search on an indexed `tsvector`, fused with **Reciprocal Rank Fusion**.
+- 💬 **Streaming RAG chat with citations** — answers stream token by token (Server-Sent Events) and come with numbered source cards linking back to the crawled pages. Persona profiles, long-term user preferences, optional Brave web grounding.
+- 🧠 **Any LLM provider** — OpenAI, **Claude** (native Anthropic SDK), Ollama, OpenRouter or any OpenAI-compatible server for chat and summaries; OpenAI, Ollama or OpenAI-compatible embeddings.
+- 🔌 **MCP server** — let Claude Code, Claude Desktop or any MCP client search your crawled sites, read pages, ask cited questions and start crawls.
+- 🐳 **One `docker compose up`** — API, production UI (nginx), and opt-in profiles for pgvector, Crawl4AI, Supabase (with Studio), MCP and the Streamlit explorer.
+- 🗃️ **Versioned migrations** — schema changes apply automatically and safely on startup, on plain Postgres or Supabase (local or hosted).
+- 🌐 **REST API** — OpenAPI docs at `/docs`, optional API-key / WebUI-password auth, SSRF-safe crawl URL validation. See **[docs/API.md](docs/API.md)**.
 
 
-## Prerequisites
+## Quick start (Docker)
 
-- Python 3.10+
-- Node 18+
-- A running Crawl4AI instance (self-hosted or provided)
-- A Supabase instance (self-hosted or provided)
-- OpenAI API key for generating embeddings, content summaries and chat
-- Docker (optional)
+Requires Docker with Compose v2.20+ and an API key for at least one LLM provider.
 
-## Installation
+```bash
+git clone https://github.com/bigsk1/supa-crawl-chat.git
+cd supa-crawl-chat
+cp .env.example .env        # set OPENAI_API_KEY (or LLM_PROVIDER=anthropic + ANTHROPIC_API_KEY)
+docker compose up -d --build
+```
 
-1. Clone this repository:
-   ```
-   git clone https://github.com/bigsk1/supa-crawl-chat.git
-   cd supa-crawl-chat
-   ```
+- Web UI: http://localhost:3001
+- API + OpenAPI docs: http://localhost:8001/docs
 
-2. Install the required dependencies:
-   ```
-   pip install -r requirements.txt
-   ```
+The default `.env` starts the bundled **pgvector** database and **Crawl4AI** crawler. The schema is created on first start.
 
-3. Changed directory to frontend and install dependencies:
+### Choosing services with profiles
 
-   ```bash
-   cd frontend
-   ```
+`COMPOSE_PROFILES` in `.env` picks the optional services:
 
-   ```bash
-   npm install
-   ```
+| Profile | Service | Notes |
+|---|---|---|
+| `pgvector` | Postgres 17 + pgvector | Default database. Host port 5433. |
+| `crawl4ai` | Crawl4AI 0.9 | Default crawler. Uses `CRAWL4AI_API_KEY` as its token. |
+| `supabase` | Supabase Postgres, postgres-meta, Studio | Studio at http://localhost:3002. Set `DATABASE_URL` to `supabase-db`. |
+| `mcp` | MCP server | http://localhost:8765/mcp |
+| `explorer` | Streamlit DB explorer | http://localhost:8501 |
 
-
-4. Create a `.env` file with your configuration:
-<details>
-<summary>Click to expand</summary>
+Leave a profile out to use an external service instead. For example, a hosted Supabase plus a hosted Crawl4AI:
 
 ```env
-# Crawl4AI Configuration
-# Locally ran in docker or external service - easily setup with docker compose
-CRAWL4AI_API_TOKEN=your_crawl4ai_api_token
-
-# Local Docker
-# CRAWL4AI_BASE_URL=http://crawl4ai:11235 
-# External Service 
-CRAWL4AI_BASE_URL=your_crawl4ai_base_url 
-
-# Supabase Configuration
-SUPABASE_URL=your_supabase_host:port
-# Database credentials
-SUPABASE_DB=postgres
-SUPABASE_KEY=postgres
-SUPABASE_PASSWORD=postgres
-
-# OpenAI Configuration
-OPENAI_API_KEY=sk-proj-
-# Model to use for embeddings
-OPENAI_EMBEDDING_MODEL=text-embedding-3-small
-# Model to use for title and summary generation and chat analysis
-OPENAI_CONTENT_MODEL=gpt-4o-mini
-
-# Crawl Configuration
-# Set to 'url' for regular website or 'sitemap' for sitemap crawling, will crawl child pages from the sitemap
-CRAWL_TYPE=url
-# URL to crawl (can be a website URL or sitemap URL)
-CRAWL_URL=https://example.com
-# Maximum number of URLs to crawl from a sitemap (set to 0 for unlimited)
-MAX_URLS=30
-# Optional name for the site (if not provided, one will be generated)
-CRAWL_SITE_NAME=
-# Optional description for the site (if not provided, one will be generated)
-CRAWL_SITE_DESCRIPTION=
-
-# Chat Configuration
-# Model to use for the chat interface
-CHAT_MODEL=gpt-4o
-# Number of results to retrieve for each query
-CHAT_RESULT_LIMIT=5
-# Similarity threshold for vector search (0-1)
-CHAT_SIMILARITY_THRESHOLD=0.4
-# Default session ID (if not provided, a new one will be generated) you can use a random string
-CHAT_SESSION_ID=
-# Default user ID (optional, name, user, i.e. larry)
-CHAT_USER_ID=
-# Default chat profile (default, pydantic, technical, concise, scifi, pirate, supabase_expert, medieval, etc.)
-CHAT_PROFILE=default
-# Directory containing profile YAML files
-CHAT_PROFILES_DIR=profiles
-# Verbose mode (true, false) - enable to see more during chat
-CHAT_VERBOSE=false
+COMPOSE_PROFILES=
+DATABASE_URL=postgresql://postgres.[REF]:[PASSWORD]@aws-0-us-east-2.pooler.supabase.com:5432/postgres
+CRAWL4AI_BASE_URL=https://crawl4ai.example.com
+CRAWL4AI_API_KEY=...        # sent as Authorization: Bearer
 ```
+
+### LLM providers
+
+| `LLM_PROVIDER` | Key / setting | Default model |
+|---|---|---|
+| `openai` | `OPENAI_API_KEY` | `CHAT_MODEL` / `CONTENT_MODEL` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `claude-opus-5-5` (`ANTHROPIC_CHAT_MODEL`, `ANTHROPIC_CONTENT_MODEL`) |
+| `ollama` | `OLLAMA_BASE_URL` | `CHAT_MODEL` (e.g. `llama3.2`) |
+| `openrouter` | `OPENROUTER_API_KEY` | `CHAT_MODEL` |
+| `openai_compatible` | `LLM_BASE_URL`, `LLM_API_KEY` | `CHAT_MODEL` |
+
+Embeddings are configured separately (`EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`), because Anthropic has no embeddings endpoint. `EMBEDDING_DIMENSIONS` (default 1536) has to match the vector column, so choose it before the first crawl. `GET /api/health` reports the active providers and models.
+
+<details>
+<summary>All environment variables</summary>
+
+See [`.env.example`](.env.example). It documents every setting: database, Crawl4AI, providers, API auth, Brave web context, logging, crawl safety, chunking and the auto-refresh scheduler.
 
 </details>
 
+## Run without Docker
 
-## Running the Frontend and Backend
+Requires Python 3.12+, Node 22, and reachable Postgres (with pgvector) and Crawl4AI instances. You can start only those two with Docker: `docker compose up -d db crawl4ai`. In that case, point `.env` at `localhost:5433` and `http://localhost:11235`.
 
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+python run_api.py                     # API on :8001, applies migrations
 
-To run the backend API and the frontend UI, follow these steps:
+cd frontend && npm install && npm run dev   # UI on :3001, proxies /api to :8001
+```
 
-1. **Start the Backend API**:
-   Open a terminal and navigate to the root directory of the project. Then run:
-   ```bash
-   python run_api.py
-   ```
-
-2. **Start the Frontend UI**:
-   Open a separate terminal, navigate to the `frontend` directory, and run:
-   ```bash
-   npm run dev
-   ```
-
-3. **Access the Web UI**:
-   Open your web browser and go to:
-   ```
-   http://localhost:3001/
-   ```
-
-This will start the backend API on port 8001 and the frontend dev server on port 3001 (see `frontend/vite.config.ts`).
+For hot reload in Docker, use the dev override: `docker compose -f compose.yaml -f docker/compose.dev.yaml up -d --build`.
 
 ### Logging
 
@@ -213,26 +141,24 @@ The backend uses a **rotating application log** by default: `log/app.log` (confi
 
 
 
-## Database Connection Options
+## Database & migrations
 
-The project supports two ways to connect to your Supabase database:
+Connection settings, in order of precedence:
 
-1. **Single URL** (Option 1): Use this for both local and remote connections. The URL can be specified with or without protocol.
-   ```
-   # With protocol (for remote instances)
-   SUPABASE_URL=https://your-project.supabase.co:5432
-   
-   # Without protocol (for local instances)
-   SUPABASE_URL=192.168.xx.xx:54322
-   ```
+1. `DATABASE_URL`: any `postgresql://user:pass@host:port/db?sslmode=...` URL. This is the recommended setting.
+2. `SUPABASE_URL`: legacy. Either a `postgresql://` URL or `host:port` together with `SUPABASE_DB`, `SUPABASE_KEY` (user) and `SUPABASE_PASSWORD`.
+3. `SUPABASE_HOST` / `SUPABASE_PORT`.
 
-You'll need to provide the database credentials:
+The schema lives in versioned SQL files under [`migrations/`](migrations/). The API applies any pending migrations at startup, under an advisory lock, recording them in `schema_migrations`. To run them by hand:
 
-   ```env
-   SUPABASE_DB=postgres
-   SUPABASE_KEY=postgres
-   SUPABASE_PASSWORD=postgres
-   ```
+```bash
+python db_migrate.py --status
+python db_migrate.py
+```
+
+Migrations are idempotent and safe on existing databases, including ones created by older versions of this project.
+
+**Search index:** vectors use an **HNSW** index (`vector_cosine_ops`). Filtered queries (e.g. `site_id`) use pgvector 0.8 iterative scans, so they still return enough rows. Keyword search uses a stored, weighted `search_tsv` column with a GIN index. Hybrid search fuses the two with Reciprocal Rank Fusion.
 
 ### Content Chunking for LLM Interaction
 
@@ -297,25 +223,17 @@ These feed the crawler’s chunking pipeline so you can tune token usage and ove
 
 ## Testing the Setup
 
-Before using the crawler, you can test your setup:
+```bash
+pip install -r requirements-dev.txt
+pytest                                   # unit tests, no services needed
 
-1. Test the database connection:
-   ```
-   python tests/test_db_connection.py
-   ```
+# Postgres integration test (wipes the target database):
+docker compose up -d db
+docker compose exec db createdb -U postgres scc_test
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5433/scc_test pytest tests/test_migrations_pg.py
+```
 
-2. Test the Crawl4AI API:
-   ```
-   python tests/test_crawl_api.py
-   ```
-
-3. Run the Python test suite (install dev dependencies first):
-   ```bash
-   pip install -r requirements-dev.txt
-   pytest
-   ```
-
-   This includes tests for crawl API behavior, URL validation (`security_utils`), and chunking helpers.
+Connectivity checks against your configured services: `python tests/test_db_connection.py` and `python tests/test_crawl_api.py`.
 
 ## Usage
 
@@ -836,22 +754,15 @@ You can also use the crawler programmatically in your own Python code. See `test
   - `README.md`: Comprehensive API documentation
 - `security_utils.py`: URL validation for crawl/fetch targets and shared env parsing helpers
 - `requirements-dev.txt`: Dev dependencies (e.g. `pytest`) layered on `requirements.txt`
-- `docker/`: Directory containing Docker-related files
-  - `Dockerfile`: Docker image definition for the backend application
-  - `frontend.Dockerfile`: Docker image definition for the frontend application
-  - `docker-compose.yml`: Docker Compose configuration for the API service only
-  - `crawl4ai-docker-compose.yml`: Docker Compose configuration for integrated API and Crawl4AI services
-  - `full-stack-compose.yml`: Docker Compose configuration for the complete stack (API, Crawl4AI, Supabase, Frontend)
-  - `setup.sh`: Script to set up the full stack environment
-  - `reset.sh`: Script to reset the full stack environment
-  - `status.sh`: Script to check the status of the full stack environment
-  - `.env`: Environment variables for Docker deployment
-  - `.env.example`: Example environment file for Docker deployment
-  - `full-stack/`: Documentation and utilities for the full stack setup
-    - `README.md`: Documentation for the full stack setup
-    - `ENV_GUIDE.md`: Guide for configuring environment variables
-    - `check_db_connections.sh`: Script to verify database connections
-  - `volumes/`: Directory for Docker volumes
+- `compose.yaml`: Docker Compose stack (API, UI, and the pgvector / crawl4ai / supabase / mcp / explorer profiles)
+- `llm.py`: Provider-neutral chat and embedding clients (OpenAI, Anthropic, Ollama, OpenRouter, OpenAI-compatible)
+- `db_migrate.py` + `migrations/`: Versioned SQL schema migrations
+- `mcp_server.py`: MCP server exposing search, pages, chat and crawling to MCP clients
+- `docker/`: Container build files
+  - `Dockerfile`: API image (Python 3.13, non-root)
+  - `frontend.Dockerfile`: UI image (`dev` target: Vite; `prod` target: nginx)
+  - `nginx.conf`: SPA routing and `/api` proxy (streaming-friendly)
+  - `compose.dev.yaml`: Hot-reload override for development
   - `.dockerignore`: Specifies files to exclude from Docker builds
 - `supabase_explorer/`: Directory containing the Supabase Explorer Streamlit app
   - `supabase_explorer.py`: Interactive Streamlit app for database exploration
@@ -1005,11 +916,8 @@ http://localhost:8501
 This allows you to explore your database directly from the Docker container without having to install Streamlit locally.
 
 ```bash
-# Start the Docker containers including the Supabase Explorer
-docker-compose -f docker/docker-compose.yml up -d
-
-# Or with the integrated Crawl4AI setup
-docker-compose -f docker/crawl4ai-docker-compose.yml up -d
+# Add "explorer" to COMPOSE_PROFILES in .env, or start it directly:
+docker compose --profile explorer up -d --build explorer
 ```
 
 ### Adding Custom Queries
@@ -1034,179 +942,48 @@ After adding your queries, restart the Streamlit app to load the new queries.
 
 
 
-## Docker Deployment - 3 different options! 
+## Streaming chat API
 
-- Use the docker compose file to start the app
-![Image](https://github.com/user-attachments/assets/a56cf708-dfe5-4aa7-a854-0685867cee18)
+`POST /api/chat/stream` takes the same body and query parameters as `POST /api/chat` and returns Server-Sent Events:
 
-
-- If terminal is your thing then you can also just exec into the container
-![Image](https://github.com/user-attachments/assets/be41b857-47ca-4804-97e2-98764a270748)
-
-
-
-```bash
-# Build and start the container
-docker-compose -f docker/docker-compose.yml up -d
-
-# View logs
-docker-compose -f docker/docker-compose.yml logs -f
-```
-
-If the Crawl page or other `/api` calls return **401** in Docker but work with `npm run dev` + Python on the host, the API is seeing the **frontend container’s IP** on the Docker bridge (not `127.0.0.1`). The compose file sets **`SUPA_API_TRUST_CIDRS`** for common private ranges so **`SUPA_API_AUTH` / API keys** still allow browser traffic through the Vite proxy. Override **`SUPA_API_TRUST_CIDRS`** in `.env` if your bridge uses a different range, and include **`172.16.0.0/12`** unless you terminate TLS and use **`SUPA_API_TRUST_FORWARDED`** with a trusted proxy.
-
-This setup includes:
-- API backend on port 8001
-- Frontend UI on port 3001
-- Streamlit Explorer on port 8501
-
----
-
-### Integrated Crawl4AI Docker Deployment
-
-If you want to run both the API and Crawl4AI in Docker containers, this is when you already have a supabase locally or externally, you can use the provided `crawl4ai-docker-compose.yml` file:
+| Event | Data |
+|---|---|
+| `status` | `{"stage": "retrieving" \| "generating"}` |
+| `token` | `{"t": "<text delta>"}`, repeated |
+| `done` | Same payload as `POST /api/chat`, including `sources` (numbered citations: `url`, `title`, `site_name`, `page_id`, `score`, `snippet`) |
+| `error` | `{"detail": "..."}` |
 
 ```bash
-# Build and start both containers
-docker-compose -f docker/crawl4ai-docker-compose.yml up -d
-
-# View logs
-docker-compose -f docker/crawl4ai-docker-compose.yml logs -f
+curl -N -X POST 'http://localhost:8001/api/chat/stream?context_mode=indexed' \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "How do I configure the crawler?", "session_id": "demo"}'
 ```
 
-This setup will:
-1. Start a Crawl4AI container using the official image from Docker Hub
-2. Start your API container with the correct configuration to connect to Crawl4AI
-3. Start the frontend UI container for the web interface
-4. Start the Streamlit Explorer for database exploration
-5. Create a network for the containers to communicate with each other
+The bundled nginx disables proxy buffering for `/api`, so tokens reach the browser immediately.
 
-Make sure your `.env` file in root includes the necessary Crawl4AI configuration:
+## MCP server
 
-```env
-# Crawl4AI Configuration
-CRAWL4AI_API_TOKEN=your_crawl4ai_api_token
-# This will be automatically set to the Docker service name in the container
-# CRAWL4AI_BASE_URL=http://crawl4ai:11235
+[`mcp_server.py`](mcp_server.py) exposes your knowledge base to MCP clients. It talks to the REST API, so it works from any machine that can reach the API, and it respects API auth (`SCC_API_KEY`).
+
+| Tool | What it does |
+|---|---|
+| `list_sites` | Crawled sites with page counts |
+| `search_crawled` | Hybrid search, optionally filtered by site |
+| `get_page` | A page's markdown by `page_id` |
+| `ask` | A grounded answer with numbered sources |
+| `crawl_site` / `crawl_status` | Start a crawl and follow its progress |
+
+**Claude Code (stdio, local):**
+
+```bash
+claude mcp add supa-crawl -e SCC_API_URL=http://localhost:8001 -- /path/to/supa-crawl-chat/.venv/bin/python /path/to/supa-crawl-chat/mcp_server.py
 ```
 
-Access the services:
-- API: http://localhost:8001
-- Frontend UI: http://localhost:3000
-- Streamlit Explorer: http://localhost:8501
-- Crawl4AI: http://localhost:11235
+**Streamable HTTP (Docker profile `mcp`):** set `MCP_AUTH_TOKEN` in `.env` (for example `openssl rand -hex 32`), add `mcp` to `COMPOSE_PROFILES`, and connect clients to `http://localhost:8765/mcp` with `Authorization: Bearer <MCP_AUTH_TOKEN>`. The server won't start on a non-loopback address without a token, because every tool call runs with the server's own API access. Clients on other machines also need the hostname or IP they connect with listed in `MCP_ALLOWED_HOSTS`. Without that, the server rejects them (`421`).
 
----
-
-### Full Stack Docker Setup (Supabase + API + Crawl4AI + Frontend)
-
-We provide a comprehensive Docker setup that includes everything you need to run the entire application stack:
-
-- Supa Chat API Backend
-- Frontend UI
-- Supabase Docker images (Database, Kong, Realtime, etc.)
-- Crawl4AI Docker image for web crawling
-
-This setup comes with everything you need to run the complete application without any external dependencies.
-
-<details>
-<summary>Click to expand more images of the UI</summary>
-
-#### Important Environment Variable Configuration
-
-The full-stack Docker setup requires careful configuration of environment variables:
-
-1. **SUPABASE_URL**: This should be commented out or left empty to ensure the API connects directly to the database:
-   ```
-   # SUPABASE_URL=http://kong:8002
-   ```
-   
-   If this is set, the API will try to connect to Kong for database operations, which will cause SSL negotiation errors.
-
-2. **Direct Database Connection**: Ensure these database connection parameters are set correctly:
-   ```
-   SUPABASE_HOST=db
-   SUPABASE_PORT=5432
-   SUPABASE_KEY=supabase_admin
-   SUPABASE_PASSWORD=${POSTGRES_PASSWORD}
-   ```
-
-#### Setting Up the Full Stack
-
-To use the full stack Docker setup:
-
-1. Navigate to the docker directory:
-   ```bash
-   cd docker
-   ```
-
-2. Run the setup script to create necessary configuration files:
-   ```bash
-   chmod +x setup_update.sh
-   ./setup_update.sh
-   ```
-   
-   This script will:
-   - Check for the existence of the `.env` file
-   - Create SQL scripts for database initialization
-   - Download Supabase initialization scripts
-   - Create application tables and functions
-   - Generate the Kong configuration file
-
-3. Edit the Docker-specific `.env` file with your actual values:
-   ```bash
-   nano .env
-   ```
-
-4. Start the services:
-   ```bash
-   docker-compose -f full-stack-compose.yml up -d
-   ```
-
-5. Access the services:
-   - API: http://localhost:8001
-   - API Documentation: http://localhost:8001/docs
-   - Frontend UI: http://localhost:3000
-   - Supabase Studio: http://localhost:3001 (username: supabase, password: from your .env file)
-   - Kong API Gateway: http://localhost:8002
-   - Crawl4AI: http://localhost:11235
-
-6. Monitor or manage the stack:
-   ```bash
-   # Check status of all services
-   ./status.sh
-   
-   # Reset the stack (removes all data)
-   ./reset.sh
-   ```
-
-#### Troubleshooting
-
-1. **Database Connection Issues**:
-   - If you see SSL negotiation errors, make sure `SUPABASE_URL` is commented out or empty in your `.env` file
-   - Verify the database credentials in the `.env` file
-   - Restart the API service after making changes:
-     ```bash
-     docker-compose -f full-stack-compose.yml restart api
-     ```
-
-2. **REST Service Issues**:
-   - If the REST service is not connecting properly, run the fix script:
-     ```bash
-     ./fix_rest.sh
-     ```
-
-3. **Checking Logs**:
-   - View logs for a specific service:
-     ```bash
-     docker logs supachat-api
-     docker logs supachat-kong
-     docker logs supachat-frontend
-     ```
-
-</details>
-
-For more detailed instructions, see the [Docker README](docker/full-stack/README.md), [System Flows Documentation](docs/SYSTEM_FLOWS.md), and the **[HTTP API guide](docs/API.md)**.
+```bash
+claude mcp add --transport http supa-crawl http://localhost:8765/mcp --header "Authorization: Bearer $MCP_AUTH_TOKEN"
+```
 
 ## API
 
@@ -1228,6 +1005,8 @@ For the React UI, set `VITE_API_KEY` in `frontend/.env` when using legacy keys (
 Crawl targets are validated to reduce SSRF risk: only public `http`/`https` URLs are allowed unless you set `ALLOW_PRIVATE_CRAWL_URLS` or list hosts in `CRAWL_ALLOWED_HOSTS`. See `.env.example` for details.
 
 ### Running the API
+
+With Docker the API is already running (see [Quick start](#quick-start-docker)). Natively:
 
 To start the API server:
 

@@ -52,7 +52,89 @@ export function isSimpleGreetingMessage(message: string): boolean {
 }
 
 // Create a wrapper around the API service that integrates our notification system
+/** A crawled page the assistant's answer was grounded on (POST /api/chat/stream `done.sources`). */
+export interface ChatSource {
+  n: number;
+  url: string;
+  title: string;
+  site_name?: string | null;
+  page_id?: number | null;
+  score: number;
+  snippet?: string;
+}
+
+export interface ChatStreamHandlers {
+  onToken: (text: string) => void;
+  onStatus?: (stage: 'retrieving' | 'generating') => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * Streaming chat over Server-Sent Events. Resolves with the final payload (same shape as
+ * POST /api/chat, plus `sources`). Rejects on HTTP/network errors or an `error` event.
+ */
+async function streamChat(
+  message: string,
+  profile: string | undefined,
+  user_id: string | undefined,
+  session_id: string | undefined,
+  context_mode: ChatContextMode,
+  handlers: ChatStreamHandlers,
+): Promise<any> {
+  const is_greeting = isSimpleGreetingMessage(message);
+  const params = new URLSearchParams({
+    include_context: is_greeting ? 'false' : 'true',
+    context_mode,
+  });
+  const response = await fetch(`${API_BASE_URL}/chat/stream?${params}`, {
+    method: 'POST',
+    headers: { ...jsonHeaders(), Accept: 'text/event-stream' },
+    body: JSON.stringify({ message, profile, user_id, session_id }),
+    signal: handlers.signal,
+  });
+  if (!response.ok || !response.body) {
+    throw new Error(`Streaming chat failed: HTTP ${response.status}`);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let done: any = null;
+
+  const handleEvent = (event: string, data: string) => {
+    const payload = data ? JSON.parse(data) : {};
+    if (event === 'token') handlers.onToken(payload.t ?? '');
+    else if (event === 'status') handlers.onStatus?.(payload.stage);
+    else if (event === 'done') done = payload;
+    else if (event === 'error') throw new Error(payload.detail || 'Chat stream error');
+  };
+
+  for (;;) {
+    const { value, done: finished } = await reader.read();
+    if (value) buffer += decoder.decode(value, { stream: true });
+    // SSE frames are separated by a blank line.
+    let sep: number;
+    while ((sep = buffer.indexOf('\n\n')) !== -1) {
+      const frame = buffer.slice(0, sep);
+      buffer = buffer.slice(sep + 2);
+      let event = 'message';
+      const dataLines: string[] = [];
+      for (const line of frame.split('\n')) {
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+      }
+      handleEvent(event, dataLines.join('\n'));
+    }
+    if (finished) break;
+  }
+
+  if (!done) throw new Error('Chat stream ended without a final response');
+  return done;
+}
+
 export const api = {
+  streamMessage: streamChat,
+
   // Site methods
   getSites: () => trackApiCall(
     apiService.getSites(),

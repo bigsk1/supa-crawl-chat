@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate } from 'react-router';
 import UserPreferences from '../components/UserPreferences';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -72,7 +72,7 @@ const UserPreferencesPage: React.FC = () => {
       {!userId && (
         <Card className="mb-6 p-6 border border-gray-700 bg-gray-800">
           <form onSubmit={handleSubmit} className="flex flex-col md:flex-row gap-4">
-            <div className="flex-grow">
+            <div className="grow">
               <label htmlFor="userId" className="block mb-2 font-medium text-gray-200">
                 User ID
               </label>

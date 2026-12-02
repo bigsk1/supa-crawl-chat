@@ -55,59 +55,10 @@ class SupabaseClient:
         return psycopg2.connect(**self.db_params)
 
     def ensure_runtime_schema(self) -> None:
-        """Apply additive runtime schema updates used by newer app versions."""
-        with self._get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    ALTER TABLE crawl_pages
-                    ADD COLUMN IF NOT EXISTS content_hash TEXT
-                    """
-                )
-                cur.execute(
-                    """
-                    CREATE INDEX IF NOT EXISTS idx_crawl_pages_content_hash
-                    ON crawl_pages(content_hash)
-                    """
-                )
-                cur.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS crawl_jobs (
-                        id SERIAL PRIMARY KEY,
-                        site_id INTEGER REFERENCES crawl_sites(id) ON DELETE CASCADE,
-                        url TEXT NOT NULL,
-                        status VARCHAR(32) NOT NULL DEFAULT 'queued',
-                        options JSONB,
-                        crawl4ai_task_id TEXT,
-                        pages_found INTEGER DEFAULT 0,
-                        pages_crawled INTEGER DEFAULT 0,
-                        chunks_created INTEGER DEFAULT 0,
-                        error TEXT,
-                        started_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-                        finished_at TIMESTAMP WITH TIME ZONE,
-                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-                    )
-                    """
-                )
-                cur.execute(
-                    """
-                    CREATE INDEX IF NOT EXISTS idx_crawl_jobs_site_id
-                    ON crawl_jobs(site_id)
-                    """
-                )
-                cur.execute(
-                    """
-                    CREATE INDEX IF NOT EXISTS idx_crawl_jobs_status
-                    ON crawl_jobs(status)
-                    """
-                )
-                cur.execute(
-                    """
-                    CREATE INDEX IF NOT EXISTS idx_crawl_jobs_updated_at
-                    ON crawl_jobs(updated_at DESC)
-                    """
-                )
-            conn.commit()
+        """Apply pending schema migrations (once per process)."""
+        from db_migrate import ensure_migrated
+
+        ensure_migrated(self.db_params)
 
     @staticmethod
     def _content_hash(content: str) -> Optional[str]:
@@ -499,14 +450,14 @@ class SupabaseClient:
                     p.id, p.site_id, s.name as site_name, p.url, p.title,
                     p.content, p.summary, p.metadata, p.is_chunk, p.chunk_index,
                     p.parent_id, parent.title as parent_title,
-                    ts_rank_cd(to_tsvector('english', COALESCE(p.title, '') || ' ' || COALESCE(p.content, '')),
-                              plainto_tsquery('english', %s)) AS rank
+                    ts_rank_cd(p.search_tsv,
+                              websearch_to_tsquery('english', %s)) AS rank
                 FROM
                     crawl_pages p
                     JOIN crawl_sites s ON p.site_id = s.id
                     LEFT JOIN crawl_pages parent ON p.parent_id = parent.id
                 WHERE
-                    to_tsvector('english', COALESCE(p.title, '') || ' ' || COALESCE(p.content, '')) @@ plainto_tsquery('english', %s)
+                    p.search_tsv @@ websearch_to_tsquery('english', %s)
                     {site_filter}
                     AND (
                         {' OR '.join([f"p.url LIKE '%{domain}%'" for domain in domains])}
@@ -621,14 +572,14 @@ class SupabaseClient:
                 p.id, p.site_id, s.name as site_name, p.url, p.title,
                 p.content, p.summary, p.metadata, p.is_chunk, p.chunk_index,
                 p.parent_id, parent.title as parent_title,
-                ts_rank_cd(to_tsvector('english', COALESCE(p.title, '') || ' ' || COALESCE(p.content, '')),
-                          plainto_tsquery('english', %s)) AS rank
+                ts_rank_cd(p.search_tsv,
+                          websearch_to_tsquery('english', %s)) AS rank
             FROM
                 crawl_pages p
                 JOIN crawl_sites s ON p.site_id = s.id
                 LEFT JOIN crawl_pages parent ON p.parent_id = parent.id
             WHERE
-                to_tsvector('english', COALESCE(p.title, '') || ' ' || COALESCE(p.content, '')) @@ plainto_tsquery('english', %s)
+                p.search_tsv @@ websearch_to_tsquery('english', %s)
                 {site_filter}
             ORDER BY
                 rank DESC,
@@ -759,36 +710,23 @@ class SupabaseClient:
                 site_filter = "AND site_id = %s"
                 params.append(site_id)
 
-            cur.execute(f"SELECT COUNT(*) FROM crawl_pages WHERE embedding IS NOT NULL {site_filter}", params)
-            count = cur.fetchone()[0]
-            print_info(f"Found {count} pages with embeddings in the database")
-
-            if count == 0:
+            cur.execute(
+                f"SELECT EXISTS (SELECT 1 FROM crawl_pages WHERE embedding IS NOT NULL {site_filter})",
+                params,
+            )
+            if not cur.fetchone()[0]:
                 print_warning("No embeddings found in database, falling back to text search")
                 return []
 
-            # Check if pgvector extension is installed
-            try:
-                cur.execute("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
-                pgvector_installed = cur.fetchone() is not None
-
-                if not pgvector_installed:
-                    print_error("pgvector extension is not installed in the database")
-                    return []
-
-                # Check the type of the embedding column
-                cur.execute("SELECT pg_typeof(embedding) FROM crawl_pages WHERE embedding IS NOT NULL LIMIT 1")
-                embedding_type = cur.fetchone()[0]
-                print_info(f"Embedding column type: {embedding_type}")
-
-                # Check if the type is actually 'vector'
-                if embedding_type != 'vector':
-                    print_error(f"Embedding column is not of type 'vector' but '{embedding_type}'. Vector search may not work.")
-                    return []
-
-            except Exception as e:
-                print_error(f"Error checking database configuration: {e}")
-                return []
+            # HNSW tuning: wider candidate list, and keep scanning when filters (site_id)
+            # discard candidates (pgvector >= 0.8). Older pgvector ignores unknown GUCs here.
+            for setting in ("SET hnsw.ef_search = 100", "SET hnsw.iterative_scan = relaxed_order"):
+                try:
+                    cur.execute("SAVEPOINT hnsw_cfg")
+                    cur.execute(setting)
+                    cur.execute("RELEASE SAVEPOINT hnsw_cfg")
+                except Exception:
+                    cur.execute("ROLLBACK TO SAVEPOINT hnsw_cfg")
 
             # Format the embedding as a string with square brackets for pgvector
             embedding_str = f"[{','.join(str(x) for x in embedding)}]"
@@ -811,7 +749,7 @@ class SupabaseClient:
                         p.embedding IS NOT NULL
                         AND p.site_id = %s
                     ORDER BY
-                        1 - (p.embedding <=> %s::vector) DESC
+                        p.embedding <=> %s::vector
                     LIMIT %s
                     """
                     fetch_n = min(200, max(limit * 5, 20))
@@ -830,7 +768,7 @@ class SupabaseClient:
                     WHERE
                         p.embedding IS NOT NULL
                     ORDER BY
-                        1 - (p.embedding <=> %s::vector) DESC
+                        p.embedding <=> %s::vector
                     LIMIT %s
                     """
                     fetch_n = min(200, max(limit * 5, 20))
@@ -906,118 +844,68 @@ class SupabaseClient:
             if conn:
                 conn.close()
 
+    # Reciprocal Rank Fusion constant; 60 is the value from the original RRF paper.
+    RRF_K = 60
+
     def hybrid_search(self, query: str, embedding: List[float],
                       threshold: float = 0.5, limit: int = 10, site_id: Optional[int] = None) -> List[Dict[str, Any]]:
-        """Perform a hybrid search using both vector similarity and text matching.
+        """Hybrid search: vector similarity and full-text, fused with Reciprocal Rank Fusion.
 
-        This combines the strengths of semantic search (finding related concepts)
-        with keyword search (finding specific terms).
+        Each result list contributes 1 / (RRF_K + rank) per document, so items that rank
+        well in both lists rise to the top without comparing incomparable raw scores.
 
-        Args:
-            query: The text query for keyword search.
-            embedding: The query embedding for vector search.
-            threshold: Minimum similarity threshold (0-1).
-            limit: Maximum number of results to return.
-            site_id: Optional site ID to filter results by.
-
-        Returns:
-            List of matching pages with combined scores.
+        Result dicts keep ``similarity`` (vector cosine similarity, or a text-match floor
+        for keyword-only hits) for existing callers, and add ``rrf_score``,
+        ``vector_rank`` and ``text_rank``.
         """
-        conn = None
         try:
-            conn = self._get_connection()
-            cur = conn.cursor()
-
-            # First try vector search with a lower threshold to get more results
-            print_info(f"Performing vector search with threshold {threshold}...")
-            vector_threshold = max(threshold * 0.7, 0.2)  # Lower threshold for vector search, but not below 0.2
-            print_info(f"Adjusted vector threshold to {vector_threshold}")
+            # A slightly lower vector threshold widens recall; RRF handles ordering.
+            vector_threshold = max(threshold * 0.7, 0.2)
             vector_results = self.search_by_embedding(embedding, vector_threshold, limit * 3, site_id)
-
-            if vector_results:
-                print_info(f"Vector search found {len(vector_results)} results")
-
-                # Log the top results for debugging
-                for i, result in enumerate(vector_results[:3]):
-                    print_info(f"Top vector result {i+1}: {result.get('title', 'No title')} - Similarity: {result.get('similarity', 0):.4f}")
-
-                # Return vector results if we found enough
-                if len(vector_results) >= limit:
-                    return vector_results[:limit]
-            else:
-                print_warning("Vector search found no results")
-
-            # Also try text search
-            print_info("Performing text search...")
-            text_results = self.search_by_text(query, limit * 2, site_id)
-
-            if text_results:
-                print_info(f"Text search found {len(text_results)} results")
-
-                # Add similarity scores to text results
-                for result in text_results:
-                    result['similarity'] = 0.65  # Increased default similarity for text results
-                    result['vector_score'] = 0.0
-                    result['text_score'] = 0.65  # Increased text score
-
-                # If we have no vector results, return text results
-                if not vector_results:
-                    return text_results[:limit]
-            else:
-                print_warning("Text search found no results")
-
-                # If both searches failed, return empty list
-                if not vector_results:
-                    return []
-
-            # Combine results from both searches
-            print_info("Combining vector and text search results...")
-
-            # Create a dictionary to track unique results by URL
-            combined_results = {}
-
-            # Add vector results to the combined results
-            for result in vector_results:
-                url = result.get('url', '')
-                if url:
-                    result['vector_score'] = result.get('similarity', 0)
-                    result['text_score'] = 0.0
-                    combined_results[url] = result
-
-            # Add text results to the combined results, merging with vector results if needed
-            for result in text_results:
-                url = result.get('url', '')
-                if url:
-                    if url in combined_results:
-                        # Update existing result with text score
-                        combined_results[url]['text_score'] = 0.65  # Increased text score
-                        # Recalculate combined similarity score (weighted average with higher weight for text)
-                        vector_score = combined_results[url].get('vector_score', 0)
-                        # Give text matches more weight in the combined score
-                        combined_results[url]['similarity'] = max(vector_score, 0.65)  # Use max instead of average to prioritize matches
-                    else:
-                        # Add new result
-                        result['vector_score'] = 0.0
-                        result['text_score'] = 0.65  # Increased text score
-                        result['similarity'] = 0.65
-                        combined_results[url] = result
-
-            # Convert dictionary to list and sort by similarity
-            results = list(combined_results.values())
-            results.sort(key=lambda x: x.get('similarity', 0), reverse=True)
-
-            print_info(f"Combined search found {len(results)} results")
-
-            # Return the top results
-            return results[:limit]
-
         except Exception as e:
-            print_error(f"Error in hybrid search: {e}")
-            # Fall back to text search
-            return self.search_by_text(query, limit, site_id)
-        finally:
-            if conn:
-                conn.close()
+            print_error(f"Vector leg of hybrid search failed: {e}")
+            vector_results = []
+        try:
+            text_results = self.search_by_text(query, limit * 3, site_id)
+        except Exception as e:
+            print_error(f"Text leg of hybrid search failed: {e}")
+            text_results = []
+
+        fused: Dict[Any, Dict[str, Any]] = {}
+
+        def key_of(item: Dict[str, Any]):
+            return item.get("id") or item.get("url")
+
+        for rank, item in enumerate(vector_results, start=1):
+            k = key_of(item)
+            if k is None:
+                continue
+            entry = fused.setdefault(k, dict(item))
+            entry["vector_score"] = item.get("similarity", 0.0)
+            entry["vector_rank"] = rank
+            entry["rrf_score"] = entry.get("rrf_score", 0.0) + 1.0 / (self.RRF_K + rank)
+
+        TEXT_MATCH_FLOOR = 0.65  # display score for keyword-only hits (kept for UI/back-compat)
+        for rank, item in enumerate(text_results, start=1):
+            k = key_of(item)
+            if k is None:
+                continue
+            entry = fused.get(k)
+            if entry is None:
+                entry = fused[k] = dict(item)
+                entry["similarity"] = TEXT_MATCH_FLOOR
+                entry["vector_score"] = 0.0
+            else:
+                entry["similarity"] = max(entry.get("similarity", 0.0), TEXT_MATCH_FLOOR)
+            entry["text_score"] = float(item.get("rank") or 0.0)
+            entry["text_rank"] = rank
+            entry["rrf_score"] = entry.get("rrf_score", 0.0) + 1.0 / (self.RRF_K + rank)
+
+        results = sorted(fused.values(), key=lambda r: r.get("rrf_score", 0.0), reverse=True)
+        print_info(
+            f"Hybrid search: {len(vector_results)} vector + {len(text_results)} text -> {len(results)} fused"
+        )
+        return results[:limit]
 
     def get_site_by_url(self, url: str) -> Optional[Dict[str, Any]]:
         """Get a site by URL.
@@ -1674,53 +1562,8 @@ class SupabaseClient:
                 conn.close()
 
     def setup_conversation_history_table(self):
-        """Set up the conversation history table if it doesn't exist."""
-        conn = None
-        try:
-            conn = self._get_connection()
-            cur = conn.cursor()
-
-            # Create the conversation history table if it doesn't exist
-            cur.execute("""
-            CREATE TABLE IF NOT EXISTS chat_conversations (
-                id SERIAL PRIMARY KEY,
-                session_id VARCHAR(255) NOT NULL,
-                user_id VARCHAR(255),
-                timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                role VARCHAR(50) NOT NULL,
-                content TEXT NOT NULL,
-                metadata JSONB
-            )
-            """)
-
-            # Create an index on session_id for faster lookups
-            cur.execute("""
-            CREATE INDEX IF NOT EXISTS idx_chat_conversations_session_id
-            ON chat_conversations(session_id)
-            """)
-
-            # Create an index on user_id for faster lookups
-            cur.execute("""
-            CREATE INDEX IF NOT EXISTS idx_chat_conversations_user_id
-            ON chat_conversations(user_id)
-            """)
-
-            # Create an index on timestamp for faster sorting
-            cur.execute("""
-            CREATE INDEX IF NOT EXISTS idx_chat_conversations_timestamp
-            ON chat_conversations(timestamp)
-            """)
-
-            conn.commit()
-            print_success("Conversation history table set up successfully")
-
-        except Exception as e:
-            print_error(f"Error setting up conversation history table: {e}")
-            if conn:
-                conn.rollback()
-        finally:
-            if conn:
-                conn.close()
+        """Conversation history lives in the migrated schema; kept for callers."""
+        self.ensure_runtime_schema()
 
     def save_message(self, session_id: str, role: str, content: str, user_id: Optional[str] = None,
                     metadata: Optional[Dict[str, Any]] = None) -> int:

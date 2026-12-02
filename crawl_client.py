@@ -18,16 +18,15 @@ def _crawl4ai_request_headers(
     http_user: Optional[str] = None,
     http_password: Optional[str] = None,
 ) -> Dict[str, str]:
-    """Build HTTP headers for Crawl4AI behind an optional reverse-proxy Basic auth.
+    """Build HTTP headers for Crawl4AI.
 
-    - ``Content-Type: application/json``
-    - If user + password are set: ``Authorization: Basic ...`` (edge auth, e.g. Traefik/Coolify).
-    - If an API key is set: sent as ``x-api-key: <key>`` by default (not
-      ``Authorization: Bearer``), so Basic and the service key do not compete
-      for the same ``Authorization`` header.
-
-    Key env: ``CRAWL4AI_API_KEY`` or ``CRAWL4AI_API_TOKEN``.
-    Optional ``CRAWL4AI_API_KEY_HEADER`` overrides the header name (default ``x-api-key``).
+    - API key (``CRAWL4AI_API_KEY`` / ``CRAWL4AI_API_TOKEN``) is sent as
+      ``Authorization: Bearer <key>`` — Crawl4AI's own auth scheme and what most proxies expect.
+    - Optional Basic auth (``CRAWL4AI_USER`` + ``CRAWL4AI_PASSWORD``) for an edge proxy
+      (Traefik/Coolify). Basic then owns ``Authorization``, so the key moves to ``x-api-key``.
+    - ``CRAWL4AI_API_KEY_HEADER`` forces a header name for the key (e.g. ``x-api-key``);
+      ``Authorization`` there means Bearer.
+    - No credentials at all is fine for a local, unauthenticated Crawl4AI container.
     """
     raw_t = (
         api_token
@@ -56,15 +55,20 @@ def _crawl4ai_request_headers(
         raw = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
         headers["Authorization"] = f"Basic {raw}"
     if token:
-        key_header = (os.getenv("CRAWL4AI_API_KEY_HEADER") or "x-api-key").strip() or "x-api-key"
-        headers[key_header] = token
-    if not token and not has_basic:
-        raise ValueError(
-            "Crawl4AI auth: set CRAWL4AI_API_KEY (or CRAWL4AI_API_TOKEN), "
-            "and/or CRAWL4AI_USER + CRAWL4AI_PASSWORD (or CRAWL4AI_PASS) for Traefik Basic auth."
-        )
+        key_header = _api_key_header_name(has_basic)
+        if key_header.lower() == "authorization":
+            headers["Authorization"] = f"Bearer {token}"
+        else:
+            headers[key_header] = token
 
     return headers
+
+
+def _api_key_header_name(has_basic: bool) -> str:
+    override = (os.getenv("CRAWL4AI_API_KEY_HEADER") or "").strip()
+    if override:
+        return override
+    return "x-api-key" if has_basic else "Authorization"
 
 
 def _status_token(status: Any) -> str:
@@ -82,6 +86,53 @@ def _is_sync_crawl_result(data: Dict[str, Any]) -> bool:
     if not isinstance(data, dict):
         return False
     return data.get("success") is True and isinstance(data.get("results"), list)
+
+
+def build_crawl_payload(
+    urls: Union[str, List[str]],
+    *,
+    js_code: Optional[List[str]] = None,
+    wait_for: Optional[str] = None,
+    css_selector: Optional[str] = None,
+    headless: Optional[bool] = None,
+    browser_type: Optional[str] = None,
+    proxy: Optional[str] = None,
+    javascript_enabled: Optional[bool] = None,
+    user_agent: Optional[str] = None,
+    timeout: Optional[int] = None,
+    wait_for_timeout: Optional[int] = None,
+) -> Dict[str, Any]:
+    """POST /crawl body in the typed format used by Crawl4AI 0.6+ (BrowserConfig / CrawlerRunConfig)."""
+    if isinstance(urls, str):
+        urls = [urls]
+
+    browser: Dict[str, Any] = {"headless": True if headless is None else headless}
+    if browser_type:
+        browser["browser_type"] = browser_type
+    if proxy:
+        browser["proxy"] = proxy
+    if javascript_enabled is not None:
+        browser["java_script_enabled"] = javascript_enabled
+    if user_agent:
+        browser["user_agent"] = user_agent
+
+    run: Dict[str, Any] = {}
+    if js_code:
+        run["js_code"] = js_code
+    if wait_for:
+        run["wait_for"] = wait_for
+    if css_selector:
+        run["css_selector"] = css_selector
+    if timeout:
+        run["page_timeout"] = int(timeout)  # milliseconds
+    if wait_for_timeout:
+        run["delay_before_return_html"] = float(wait_for_timeout) / 1000.0  # seconds
+
+    return {
+        "urls": urls,
+        "browser_config": {"type": "BrowserConfig", "params": browser},
+        "crawler_config": {"type": "CrawlerRunConfig", "params": run},
+    }
 
 
 class Crawl4AIClient:
@@ -127,15 +178,15 @@ class Crawl4AIClient:
             http_password=http_password,
         )
         auth = self.headers.get("Authorization", "")
-        key_header = (os.getenv("CRAWL4AI_API_KEY_HEADER") or "x-api-key").strip() or "x-api-key"
-        has_key = key_header in self.headers
         if auth.startswith("Basic"):
-            print(
-                f"Initialized Crawl4AI client: {self.base_url} "
-                f"(Basic auth; {key_header} {'set' if has_key else 'not set'})"
-            )
+            mode = "Basic auth" + (" + x-api-key" if len(self.headers) > 2 else "")
+        elif auth.startswith("Bearer"):
+            mode = "Bearer token"
+        elif len(self.headers) > 1:
+            mode = "API key header"
         else:
-            print(f"Initialized Crawl4AI client: {self.base_url} ({key_header})")
+            mode = "no auth"
+        print(f"Initialized Crawl4AI client: {self.base_url} ({mode})")
 
     def start_crawl(self, urls: Union[str, List[str]], priority: int = 10,
                    extraction_config: Optional[Dict[str, Any]] = None,
@@ -189,146 +240,49 @@ class Crawl4AIClient:
         if isinstance(urls, str):
             urls = [urls]
 
-        # Prepare the request payload according to v0.5.0 format
-        payload = {
-            "urls": urls,
-            "priority": priority
-        }
+        payload = build_crawl_payload(
+            urls,
+            js_code=js_code,
+            wait_for=wait_for,
+            css_selector=css_selector,
+            headless=headless,
+            browser_type=browser_type,
+            proxy=proxy,
+            javascript_enabled=javascript_enabled,
+            user_agent=user_agent,
+            timeout=timeout,
+            wait_for_timeout=wait_for_timeout,
+        )
+        # priority / extraction_config / media / link options belonged to the pre-0.5 API
+        # and are ignored by current Crawl4AI; link discovery is handled in crawler.py.
 
-        # Add optional parameters if provided
-        if extraction_config:
-            # Make sure extraction_config has the correct format for v0.5.0
-            if "type" not in extraction_config:
-                extraction_config["type"] = "basic"
-            payload["extraction_config"] = extraction_config
-        else:
-            # Default extraction config for v0.5.0
-            payload["extraction_config"] = {"type": "basic"}
-
-        if js_code:
-            payload["js_code"] = js_code
-        if wait_for:
-            payload["wait_for"] = wait_for
-        if css_selector:
-            payload["css_selector"] = css_selector
-
-        # Add browser options
-        browser_options = {}
-        if headless is not None:
-            browser_options["headless"] = headless
-        if browser_type:
-            browser_options["browser_type"] = browser_type
-        if proxy:
-            browser_options["proxy"] = proxy
-        if javascript_enabled is not None:
-            browser_options["javascript_enabled"] = javascript_enabled
-        if user_agent:
-            browser_options["user_agent"] = user_agent
-
-        if browser_options:
-            payload["browser_options"] = browser_options
-
-        # Add page navigation options
-        navigation_options = {}
-        if timeout:
-            navigation_options["timeout"] = timeout
-        if wait_for_timeout:
-            navigation_options["wait_for_timeout"] = wait_for_timeout
-
-        if navigation_options:
-            payload["navigation_options"] = navigation_options
-
-        # Add media handling options
-        media_options = {}
-        if download_images is not None:
-            media_options["download_images"] = download_images
-        if download_videos is not None:
-            media_options["download_videos"] = download_videos
-        if download_files is not None:
-            media_options["download_files"] = download_files
-
-        if media_options:
-            payload["media_options"] = media_options
-
-        # Add link handling options
-        link_options = {}
-        if follow_redirects is not None:
-            link_options["follow_redirects"] = follow_redirects
-        if max_depth is not None:
-            link_options["max_depth"] = max_depth
-        if follow_external_links is not None:
-            link_options["follow_external_links"] = follow_external_links
-        if include_patterns:
-            link_options["include_patterns"] = include_patterns
-        if exclude_patterns:
-            link_options["exclude_patterns"] = exclude_patterns
-
-        if link_options:
-            payload["link_options"] = link_options
-
-        print(f"Starting crawl for URLs: {urls}")
-        print(f"Extraction config: {extraction_config}")
-
-        # Make the API request
+        endpoint = f"{self.base_url}/crawl"
+        logger.info("Crawl4AI POST %s for %d url(s)", endpoint, len(urls))
         try:
-            # Try v0.5.0 endpoint format
-            endpoint = f"{self.base_url}/crawl"
-            print(f"Sending request to: {endpoint}")
-            print(f"Payload: {json.dumps(payload, indent=2)}")
-
             response = requests.post(
                 endpoint,
                 headers=self.headers,
                 json=payload,
                 timeout=self.timeout,
             )
-
-            # Check if the request was successful
-            if response.status_code == 200:
-                result = response.json()
-                if result.get("task_id"):
-                    print(f"Async crawl queued, task_id={result.get('task_id')}")
-                elif _is_sync_crawl_result(result):
-                    n = len(result.get("results") or [])
-                    print(f"Synchronous crawl finished ({n} result(s); no task_id — Crawl4AI 0.8+)")
-                else:
-                    print(f"Crawl4AI POST /crawl response keys: {list(result.keys())}")
-                return result
-            else:
-                error_message = f"Failed to start crawl task: {response.text}"
-                print(f"Error: {error_message}")
-
-                # Try with a simpler payload as fallback
-                print("Trying with simplified payload...")
-                simple_payload = {
-                    "urls": urls,
-                    "extraction_config": {"type": "basic"}
-                }
-
-                response = requests.post(
-                    endpoint,
-                    headers=self.headers,
-                    json=simple_payload,
-                    timeout=self.timeout,
-                )
-
-                if response.status_code == 200:
-                    result = response.json()
-                    if result.get("task_id"):
-                        print(f"Async crawl queued (simple payload), task_id={result.get('task_id')}")
-                    elif _is_sync_crawl_result(result):
-                        print(
-                            f"Synchronous crawl OK (simple payload), "
-                            f"{len(result.get('results') or [])} result(s)"
-                        )
-                    return result
-                else:
-                    raise Exception(f"Failed to start crawl task with simplified payload: {response.text}")
-
         except requests.RequestException as e:
-            error_message = f"Request error when starting crawl: {str(e)}"
-            print(f"Error: {error_message}")
-            raise Exception(error_message)
+            raise Exception(f"Request error when starting crawl: {e}") from e
+
+        if response.status_code != 200:
+            ray = response.headers.get("cf-ray")
+            hint = f" (cf-ray {ray})" if ray else ""
+            raise Exception(
+                f"Crawl4AI POST /crawl returned {response.status_code}{hint}: {response.text[:500]}"
+            )
+
+        result = response.json()
+        if result.get("task_id"):
+            print(f"Async crawl queued, task_id={result.get('task_id')}")
+        elif _is_sync_crawl_result(result):
+            print(f"Crawl finished: {len(result.get('results') or [])} result(s)")
+        else:
+            print(f"Crawl4AI POST /crawl response keys: {list(result.keys())}")
+        return result
 
     def get_task_status(self, task_id: str) -> Dict[str, Any]:
         """Get the status of a crawl task.

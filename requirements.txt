@@ -1,18 +1,21 @@
-# Pinned ranges: upgrade with `pip install -U -r requirements.txt` then re-test.
-requests>=2.33.0,<3
+# Runtime deps for the API, crawler, CLI and MCP server.
+# Upgrade: pip install -U -r requirements.txt, then run `pytest`.
+requests>=2.34,<3
+certifi>=2026.10.19
 python-dotenv>=1.0.1
-openai>=1.109.0,<2
-supabase>=2.28.0,<3
-psycopg2-binary>=2.9.9
-tqdm>=4.66.0
-pandas>=2.2.3,<3
-numpy>=1.26.0,<3
-rich>=13.7.0
-tiktoken>=0.8.0
-pyyaml>=6.0.1
-fastapi>=0.115.0
-uvicorn[standard]>=0.32.0
-PyJWT>=2.8.0
+# OpenAI SDK 3.x is built on HTTPX2 — never pass an `httpx` client to it.
+# Also used for any OpenAI-compatible provider (Ollama, OpenRouter, LM Studio, vLLM).
+openai>=3.0,<4
+# Native Claude provider (LLM_PROVIDER=anthropic).
+anthropic>=2.9,<3
+psycopg2-binary>=2.9.13
+tqdm>=4.67
+rich>=14
+tiktoken>=0.12
+pyyaml>=6.0.2
+fastapi>=0.160,<1
+uvicorn[standard]>=0.50
+PyJWT>=2.10
 python-multipart>=0.0.26
-# realtime (supabase) needs websockets.asyncio (13+) and <16 per realtime's constraint
-websockets>=13,<16
+# MCP server (mcp_server.py)
+mcp>=2.3,<3

@@ -441,7 +441,7 @@ const UserPreferences: React.FC<UserPreferencesProps> = ({ userId: initialUserId
 
   return (
     <div className="user-preferences p-4">
-      <div className="mb-6 p-4 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 shadow-sm">
+      <div className="mb-6 p-4 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 shadow-xs">
         <h2 className="text-xl font-bold text-gray-800 dark:text-gray-200 mb-4">User ID</h2>
         <div className="flex flex-col md:flex-row gap-4">
           <Input
@@ -449,7 +449,7 @@ const UserPreferences: React.FC<UserPreferencesProps> = ({ userId: initialUserId
             value={userId}
             onChange={(e) => setUserId(e.target.value)}
             placeholder="Enter user ID (e.g., TestUser)"
-            className="flex-grow bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-800 dark:text-gray-200"
+            className="grow bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-800 dark:text-gray-200"
           />
           <Button 
             onClick={loadPreferences} 
@@ -549,7 +549,7 @@ const UserPreferences: React.FC<UserPreferencesProps> = ({ userId: initialUserId
           <Spinner size="lg" />
         </div>
       ) : sortedPreferences.length === 0 ? (
-        <div className="text-center my-8 p-6 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 rounded-md border border-gray-300 dark:border-gray-700 shadow-sm">
+        <div className="text-center my-8 p-6 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 rounded-md border border-gray-300 dark:border-gray-700 shadow-xs">
           <p className="text-lg mb-2">No preferences found</p>
           <p className="text-sm text-gray-600 dark:text-gray-400">
             {showStatus === 'inactive' 
@@ -613,7 +613,7 @@ const UserPreferences: React.FC<UserPreferencesProps> = ({ userId: initialUserId
                   </TableCell>
                   <TableCell className="text-gray-900 dark:text-gray-200">{pref.preference_value}</TableCell>
                   <TableCell className="text-gray-900 dark:text-gray-200">{(pref.confidence * 100).toFixed(0)}%</TableCell>
-                  <TableCell className="whitespace-normal break-words max-w-xs text-gray-900 dark:text-gray-200" title={pref.context}>
+                  <TableCell className="whitespace-normal wrap-break-word max-w-xs text-gray-900 dark:text-gray-200" title={pref.context}>
                     <div className="line-clamp-2">
                       {pref.context || 'N/A'}
                     </div>
@@ -669,7 +669,7 @@ const UserPreferences: React.FC<UserPreferencesProps> = ({ userId: initialUserId
         </div>
       )}
 
-      <div className="add-preference-form mt-8 mb-4 p-6 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 shadow-sm">
+      <div className="add-preference-form mt-8 mb-4 p-6 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 shadow-xs">
         <h3 className="text-xl font-semibold mb-4 text-gray-800 dark:text-gray-200">Add New Preference</h3>
         
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-4">

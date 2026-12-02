@@ -192,7 +192,7 @@ const NotificationPanel: React.FC<NotificationPanelProps> = ({
               onClick={() => onNotificationClick(notification.id)}
             >
               <div className="flex items-start gap-3">
-                <div className="flex-shrink-0 mt-0.5">
+                <div className="shrink-0 mt-0.5">
                   {getNotificationIcon(notification.type)}
                 </div>
                 <div className="flex-1 min-w-0">

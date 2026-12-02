@@ -1,5 +1,5 @@
 """
-Module for enhancing content with titles and summaries using OpenAI.
+Module for enhancing content with titles and summaries using the configured LLM provider.
 """
 
 import os
@@ -7,14 +7,14 @@ import json
 import asyncio
 import tiktoken
 from typing import Dict, Any, List, Optional
-from openai import OpenAI, AsyncOpenAI
+from llm import extract_json_object, get_chat_llm, resolve_model
 from dotenv import load_dotenv
 
 # Load environment variables
 load_dotenv()
 
 class ContentEnhancer:
-    """Class for enhancing content with titles and summaries using OpenAI."""
+    """Generates page titles and summaries with the configured LLM provider (see llm.py)."""
     
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None):
         """Initialize the content enhancer.
@@ -23,30 +23,9 @@ class ContentEnhancer:
             api_key: OpenAI API key. Defaults to environment variable.
             model: The OpenAI model to use. Defaults to environment variable.
         """
-        self.api_key = api_key or os.getenv("OPENAI_API_KEY")
-        self.model = model or os.getenv("OPENAI_CONTENT_MODEL", "gpt-3.5-turbo")
-        
-        if not self.api_key:
-            raise ValueError("OpenAI API key not provided and not found in environment variables.")
-        
-        try:
-            # Try to initialize the sync client with the standard parameters.
-            # Async clients are created per async call so their transports close
-            # before asyncio.run() tears down the crawl worker event loop.
-            self.client = OpenAI(api_key=self.api_key)
-            self._async_client_kwargs: Dict[str, Any] = {"api_key": self.api_key}
-        except TypeError as e:
-            # If there's an error about unexpected keyword arguments, try a different approach
-            if "unexpected keyword argument" in str(e):
-                print(f"Warning: {e}. Trying alternative initialization.")
-                # Initialize without the problematic parameter
-                import httpx
-                http_client = httpx.Client()
-                self.client = OpenAI(api_key=self.api_key, http_client=http_client)
-                self._async_client_kwargs = {"api_key": self.api_key}
-            else:
-                raise
-        
+        self.model = resolve_model("content", model)
+        self.llm = get_chat_llm()
+
         # Initialize tokenizer
         # gpt-4o-mini uses cl100k_base encoding
         self.tokenizer = tiktoken.get_encoding("cl100k_base")
@@ -94,16 +73,16 @@ class ContentEnhancer:
             else:
                 truncated_content = content
             
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=[
+            text = self.llm.complete(
+                [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": f"URL: {url}\n\nContent:\n{truncated_content}"}
                 ],
-                response_format={"type": "json_object"}
+                model=self.model,
+                max_tokens=600,
+                json_mode=True,
             )
-            
-            result = json.loads(response.choices[0].message.content)
+            result = extract_json_object(text)
             return {
                 "title": result.get("title", f"Content from {url}"),
                 "summary": result.get("summary", "No summary available.")
@@ -144,17 +123,16 @@ class ContentEnhancer:
             else:
                 truncated_content = content
             
-            async with AsyncOpenAI(**self._async_client_kwargs) as async_client:
-                response = await async_client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": f"URL: {url}\n\nContent:\n{truncated_content}"}
-                    ],
-                    response_format={"type": "json_object"}
-                )
-            
-            result = json.loads(response.choices[0].message.content)
+            text = await self.llm.acomplete(
+                [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": f"URL: {url}\n\nContent:\n{truncated_content}"}
+                ],
+                model=self.model,
+                max_tokens=600,
+                json_mode=True,
+            )
+            result = extract_json_object(text)
             return {
                 "title": result.get("title", f"Content from {url}"),
                 "summary": result.get("summary", "No summary available.")

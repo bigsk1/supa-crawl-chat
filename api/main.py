@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Depends, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 import asyncio
@@ -221,10 +222,15 @@ async def root():
 
 @app.on_event("startup")
 async def ensure_runtime_schema():
+    """Apply pending migrations at boot. A DB that is down is retried lazily on first use."""
     try:
-        SupabaseClient().ensure_runtime_schema()
+        from db_migrate import run_migrations
+
+        applied = await run_in_threadpool(run_migrations)
+        if applied:
+            logger.info("Applied database migrations: %s", ", ".join(applied))
     except Exception as exc:
-        logger.warning("Runtime schema check skipped: %s", exc)
+        logger.warning("Database migrations skipped at startup: %s", exc)
 
 
 def _auto_refresh_once() -> None:
@@ -307,15 +313,26 @@ async def stop_auto_refresh_loop():
             pass
 
 
+def _health_payload() -> dict:
+    from llm import llm_status
+
+    try:
+        payload = SupabaseClient().get_health_stats()
+    except Exception as exc:
+        payload = {"status": "degraded", "error": str(exc)}
+    try:
+        from db_migrate import migration_status
+
+        payload["migrations"] = migration_status()
+    except Exception:
+        pass
+    payload["llm"] = llm_status()
+    return payload
+
+
 @app.get("/api/health")
 async def health():
-    try:
-        return SupabaseClient().get_health_stats()
-    except Exception as exc:
-        return {
-            "status": "degraded",
-            "error": str(exc),
-        }
+    return await run_in_threadpool(_health_payload)
 
 if __name__ == "__main__":
     # Get port from environment variable or use default

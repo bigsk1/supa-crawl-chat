@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import toast from 'react-hot-toast';
 import { apiService, Site } from '@/api/apiService';
 import { api } from '@/api/apiWrapper';
@@ -294,7 +294,7 @@ const SitesPage = () => {
           </Button>
           <Link 
             to="/crawl" 
-            className="inline-flex items-center justify-center px-4 py-2 text-sm font-medium text-white bg-blue-600 border border-transparent rounded-md shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
+            className="inline-flex items-center justify-center px-4 py-2 text-sm font-medium text-white bg-blue-600 border border-transparent rounded-md shadow-xs hover:bg-blue-700 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
           >
             Crawl New Site
           </Link>
@@ -352,14 +352,14 @@ const SitesPage = () => {
           <p className="mt-4 text-gray-600 dark:text-gray-400">Loading sites...</p>
         </div>
       ) : error ? (
-        <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 text-center">
+        <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-xs border border-gray-200 dark:border-gray-700 text-center">
           <p className="text-red-500 mb-4">{error}</p>
           <Button onClick={manualRefresh} variant="outline">
             Try Again
           </Button>
         </div>
       ) : sites.length > 0 && displaySites.length === 0 ? (
-        <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 text-center">
+        <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-xs border border-gray-200 dark:border-gray-700 text-center">
           <h2 className="text-xl font-semibold mb-2">No matching sites</h2>
           <p className="mb-4 text-gray-600 dark:text-gray-400">
             Nothing matches “{searchQuery.trim()}”. Try a different search or clear the filter.
@@ -379,7 +379,7 @@ const SitesPage = () => {
           {displaySites.map((site) => (
             <div
               key={site.id}
-              className="relative bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 hover:shadow-md transition-shadow duration-200 flex flex-col h-full"
+              className="relative bg-white dark:bg-gray-800 rounded-lg shadow-xs border border-gray-200 dark:border-gray-700 hover:shadow-md transition-shadow duration-200 flex flex-col h-full"
             >
               <Button
                 type="button"
@@ -427,14 +427,14 @@ const SitesPage = () => {
         </div>
         </>
       ) : (
-        <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 text-center">
+        <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-xs border border-gray-200 dark:border-gray-700 text-center">
           <h2 className="text-xl font-semibold mb-4">No Sites Found</h2>
           <p className="mb-6 text-gray-600 dark:text-gray-400">
             You haven't crawled any websites yet. Start by crawling your first site.
           </p>
           <Link 
             to="/crawl" 
-            className="inline-flex items-center justify-center px-4 py-2 text-sm font-medium text-white bg-blue-600 border border-transparent rounded-md shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
+            className="inline-flex items-center justify-center px-4 py-2 text-sm font-medium text-white bg-blue-600 border border-transparent rounded-md shadow-xs hover:bg-blue-700 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
           >
             Crawl New Site
           </Link>

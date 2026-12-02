@@ -1,0 +1,243 @@
+# Supa-Crawl-Chat — one compose file, opt-in services via profiles.
+#
+#   cp .env.example .env        # then set OPENAI_API_KEY (or another LLM provider)
+#   docker compose up -d --build
+#
+# Which optional services start is controlled by COMPOSE_PROFILES in .env:
+#   pgvector   lightweight Postgres 17 + pgvector (default database)
+#   crawl4ai   local Crawl4AI crawler (default crawler)
+#   supabase   Supabase Postgres + Studio UI instead of plain pgvector
+#   explorer   legacy Streamlit database explorer
+#
+# Leave a profile out when you point at an external service instead
+# (e.g. DATABASE_URL to a hosted Supabase, CRAWL4AI_BASE_URL to a hosted Crawl4AI).
+#
+# Hot-reload development: docker compose -f compose.yaml -f docker/compose.dev.yaml up
+
+name: supa-crawl-chat
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  api:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: supa-crawl-chat-api:local
+    container_name: supa-chat-api
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PYTHONUNBUFFERED: "1"
+      # The UI's nginx proxies /api to this container, so requests arrive from the
+      # compose network rather than 127.0.0.1. Trust it when SUPA_API_AUTH is on.
+      SUPA_API_TRUST_CIDRS: ${SUPA_API_TRUST_CIDRS:-172.16.0.0/12,10.0.0.0/8}
+    ports:
+      - "${API_PORT:-8001}:8001"
+    volumes:
+      - api_logs:/app/log
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+      supabase-db:
+        condition: service_healthy
+        required: false
+      crawl4ai:
+        condition: service_healthy
+        required: false
+
+  frontend:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+      target: prod
+    image: supa-crawl-chat-ui:local
+    container_name: supa-chat-frontend
+    ports:
+      - "${UI_PORT:-3001}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # --- Database (default): plain Postgres 17 with pgvector -------------------
+  db:
+    <<: *hardening
+    profiles: [pgvector]
+    image: pgvector/pgvector:0.8.7-pg17
+    container_name: supa-chat-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-supa_crawl}
+    ports:
+      # Published for native (non-Docker) runs and DB tools. 5433 avoids clashing with a host Postgres.
+      - "${DB_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # --- Crawler (default): local Crawl4AI ------------------------------------
+  crawl4ai:
+    <<: *hardening
+    profiles: [crawl4ai]
+    image: unclecode/crawl4ai:0.9.5
+    container_name: supa-chat-crawl4ai
+    environment:
+      # Crawl4AI >= 0.9.5 serves only on its own loopback when no token is set.
+      # The app sends CRAWL4AI_API_KEY as "Authorization: Bearer", so reuse it here.
+      CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_KEY:-local-crawl4ai-dev-token}
+      CRAWL4AI_NO_CLOUD_NOTICE: "1"
+    ports:
+      - "${CRAWL4AI_PORT:-11235}:11235"
+    shm_size: 1g
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:11235/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # --- Supabase (optional): Supabase Postgres + Studio -----------------------
+  # The app talks to Postgres directly, so only the database, postgres-meta and
+  # Studio are needed. Point DATABASE_URL at supabase-db when using this profile.
+  supabase-db:
+    <<: *hardening
+    profiles: [supabase]
+    image: supabase/postgres:17.6.1.136
+    container_name: supa-chat-supabase-db
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: postgres
+      PGDATABASE: postgres
+      JWT_EXP: "3600"
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    ports:
+      - "${SUPABASE_DB_PORT:-54322}:5432"
+    volumes:
+      - supabase_pgdata:/var/lib/postgresql/data
+      - supabase_config:/etc/postgresql-custom
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  supabase-meta:
+    <<: *hardening
+    profiles: [supabase]
+    image: supabase/postgres-meta:v0.100.0
+    container_name: supa-chat-supabase-meta
+    environment:
+      PG_META_PORT: 8080
+      PG_META_DB_HOST: supabase-db
+      PG_META_DB_PORT: 5432
+      PG_META_DB_NAME: postgres
+      PG_META_DB_USER: postgres
+      PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      CRYPTO_KEY: ${PG_META_CRYPTO_KEY:-change-me-to-a-32-char-random-string}
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+
+  supabase-studio:
+    <<: *hardening
+    profiles: [supabase]
+    image: supabase/studio:2026.11.16-sha-51bd16d
+    container_name: supa-chat-supabase-studio
+    init: true
+    environment:
+      HOSTNAME: "0.0.0.0"
+      STUDIO_PG_META_URL: http://supabase-meta:8080
+      POSTGRES_HOST: supabase-db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_USER_READ_WRITE: postgres
+      PG_META_CRYPTO_KEY: ${PG_META_CRYPTO_KEY:-change-me-to-a-32-char-random-string}
+      DEFAULT_ORGANIZATION_NAME: Supa Crawl Chat
+      DEFAULT_PROJECT_NAME: Supa Crawl Chat
+    ports:
+      - "${STUDIO_PORT:-3002}:3000"
+    depends_on:
+      supabase-meta:
+        condition: service_started
+
+  # --- MCP server (optional): Streamable HTTP at http://<host>:8765/mcp ------
+  # Needs MCP_AUTH_TOKEN in .env. For clients on other machines, also add the
+  # hostname/IP they use to MCP_ALLOWED_HOSTS.
+  mcp:
+    <<: *hardening
+    profiles: [mcp]
+    image: supa-crawl-chat-api:local
+    container_name: supa-chat-mcp
+    command: ["python", "mcp_server.py", "--http", "--host", "0.0.0.0", "--port", "8765"]
+    # The image's HEALTHCHECK targets the API on :8001; check this process instead.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), 3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    environment:
+      SCC_API_URL: http://api:8001
+      SCC_API_KEY: ${SUPA_API_KEY:-}
+      # Required: clients send "Authorization: Bearer <MCP_AUTH_TOKEN>". The server will not
+      # start on 0.0.0.0 without it.
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
+    ports:
+      - "${MCP_PORT:-8765}:8765"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # --- Legacy Streamlit explorer (optional) --------------------------------
+  explorer:
+    <<: *hardening
+    profiles: [explorer]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        INSTALL_EXPLORER: "true"
+    image: supa-crawl-chat-explorer:local
+    container_name: supa-chat-explorer
+    env_file:
+      - path: .env
+        required: false
+    working_dir: /app/supabase_explorer
+    command: ["streamlit", "run", "supabase_explorer.py", "--server.address=0.0.0.0"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=5).read()"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    ports:
+      - "${EXPLORER_PORT:-8501}:8501"
+    depends_on:
+      api:
+        condition: service_started
+
+volumes:
+  api_logs:
+  pgdata:
+  supabase_pgdata:
+  supabase_config:

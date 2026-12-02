@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import toast from 'react-hot-toast';
 import { apiService, SearchResult } from '@/api/apiService';
 import { sanitizeHtml } from '@/lib/sanitize';
@@ -258,7 +258,7 @@ const SearchPage = () => {
             <div className="border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
               <div className="flex justify-between items-center mb-2">
                 <h3 className="text-lg font-medium">Content</h3>
-                <div className="flex rounded-md shadow-sm" role="group">
+                <div className="flex rounded-md shadow-xs" role="group">
                   <button
                     type="button"
                     onClick={() => setContentViewMode('raw')}

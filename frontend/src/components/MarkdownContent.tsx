@@ -26,7 +26,7 @@ export function MarkdownContent({ children, className }: MarkdownContentProps) {
       if (inline) {
         return (
           <code
-            className="rounded bg-muted px-1.5 py-0.5 text-[0.85em] font-mono break-words"
+            className="rounded bg-muted px-1.5 py-0.5 text-[0.85em] font-mono wrap-break-word"
             {...props}
           >
             {codeChildren}
@@ -39,7 +39,7 @@ export function MarkdownContent({ children, className }: MarkdownContentProps) {
           language={language || 'text'}
           style={codeTheme}
           PreTag="div"
-          className="rounded-md text-sm !my-3 !p-4 border border-border shadow-sm"
+          className="rounded-md text-sm my-3! p-4! border border-border shadow-xs"
           showLineNumbers={codeString.split('\n').length > 4}
           wrapLines
         >

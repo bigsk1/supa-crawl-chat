@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import toast from 'react-hot-toast';
 import { ChatMessage, Profile } from '@/api/apiService';
-import { api, isSimpleGreetingMessage, type ChatContextMode } from '@/api/apiWrapper';
-import { v4 as uuidv4 } from 'uuid';
+import { api, isSimpleGreetingMessage, type ChatContextMode, type ChatSource } from '@/api/apiWrapper';
+import { randomUUID } from '@/lib/utils';
 import { useUser } from '@/context/UserContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,12 +13,12 @@ import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Separator } from '@/components/ui/separator';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { MessageSquare, Plus, Trash2, Edit, RefreshCw, Bot, Send, Copy, Check } from 'lucide-react';
+import { MessageSquare, Plus, Trash2, Edit, RefreshCw, Bot, Send, Copy, Check, ExternalLink } from 'lucide-react';
 import { createNotification } from '@/utils/notifications';
 import { PageHeader } from '@/components/PageHeader';
 import { MarkdownContent } from '@/components/MarkdownContent';
 import { apiService } from '@/api/apiService';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 
 // Define the session interface
 interface ChatSession {
@@ -31,6 +31,54 @@ interface ChatSession {
 // Update the ChatMessage interface to include context
 interface Message extends ChatMessage {
   context?: string;
+  /** Crawled pages this answer was grounded on, numbered as cited. */
+  sources?: ChatSource[];
+  /** True while tokens are still arriving. */
+  streaming?: boolean;
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
+/** Numbered citations for an assistant answer. */
+function SourceList({ sources }: { sources: ChatSource[] }) {
+  return (
+    <div className="mt-3 border-t border-black/10 pt-2 dark:border-white/10">
+      <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+        Sources
+      </div>
+      <ol className="grid gap-1.5 sm:grid-cols-2">
+        {sources.map(src => (
+          <li key={src.url}>
+            <a
+              href={src.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={src.snippet || src.title}
+              className="group flex items-start gap-2 rounded-md border border-black/10 bg-background/60 px-2 py-1.5 text-xs no-underline transition-colors hover:border-primary/50 hover:bg-background dark:border-white/10"
+            >
+              <span className="mt-px flex h-4 min-w-4 items-center justify-center rounded-sm bg-primary/15 px-1 text-[10px] font-semibold text-primary">
+                {src.n}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium text-foreground">{src.title}</span>
+                <span className="block truncate text-muted-foreground">
+                  {src.site_name ? `${src.site_name} · ` : ''}
+                  {hostOf(src.url)}
+                </span>
+              </span>
+              <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-60" />
+            </a>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
 }
 
 const CHAT_SESSIONS_KEY = 'chat_sessions';
@@ -149,6 +197,7 @@ const ChatPage = () => {
   const [messages, setMessages] = useState<Message[]>([]);
   const [message, setMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [streamStage, setStreamStage] = useState<'retrieving' | 'generating' | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [activeProfile, setActiveProfile] = useState<Profile | null>(null);
@@ -218,7 +267,7 @@ const ChatPage = () => {
   // Create a new session
   const createNewSession = (name: string) => {
     const newSession: ChatSession = {
-      id: uuidv4(),
+      id: randomUUID(),
       name: name || `Session ${sessions.length + 1}`,
       createdAt: new Date().toISOString(),
       lastActivity: new Date().toISOString()
@@ -439,26 +488,74 @@ const ChatPage = () => {
       updateSessionActivity(sessionId);
     }
     
+    const assistantId = `${Date.now() + 1}-assistant`;
+    const patchAssistant = (patch: (m: Message) => Message) =>
+      setChatHistory(prev => prev.map(m => (m.id === assistantId ? patch(m) : m)));
+
     try {
-      // Send message to API
-      // Order must match apiWrapper: (message, profile?, user_id?, session_id?)
-      const response = await api.sendMessage(
-        message,
-        activeProfile?.name || undefined,
-        userProfile?.name || undefined,
-        sessionId || undefined,
-        contextMode
-      );
-      
-      // Add assistant response to chat history
-      const assistantMessage: Message = {
-        id: (Date.now() + 1).toString(),
-        role: 'assistant',
-        content: response.response,
-        created_at: new Date().toISOString()
-      };
-      
-      setChatHistory(prev => [...prev, assistantMessage]);
+      // Stream the answer token by token; fall back to the one-shot endpoint if the
+      // stream can't be opened (older API) or fails before producing any text.
+      let response: any;
+      let gotTokens = false;
+      setStreamStage('retrieving');
+      try {
+        response = await api.streamMessage(
+          message,
+          activeProfile?.name || undefined,
+          userProfile?.name || undefined,
+          sessionId || undefined,
+          contextMode,
+          {
+            onStatus: stage => setStreamStage(stage),
+            onToken: text => {
+              if (!gotTokens) {
+                gotTokens = true;
+                setStreamStage(null);
+                setChatHistory(prev => [
+                  ...prev,
+                  {
+                    id: assistantId,
+                    role: 'assistant',
+                    content: text,
+                    created_at: new Date().toISOString(),
+                    streaming: true,
+                  },
+                ]);
+              } else {
+                patchAssistant(m => ({ ...m, content: m.content + text }));
+              }
+            },
+          },
+        );
+      } catch (streamError) {
+        if (gotTokens) throw streamError;
+        console.warn('Streaming chat unavailable, falling back:', streamError);
+        response = await api.sendMessage(
+          message,
+          activeProfile?.name || undefined,
+          userProfile?.name || undefined,
+          sessionId || undefined,
+          contextMode
+        );
+      }
+      setStreamStage(null);
+
+      const sources: ChatSource[] = Array.isArray(response.sources) ? response.sources : [];
+      if (gotTokens) {
+        // Final text from the server is authoritative (covers any dropped frame).
+        patchAssistant(m => ({ ...m, content: response.response ?? m.content, sources, streaming: false }));
+      } else {
+        setChatHistory(prev => [
+          ...prev,
+          {
+            id: assistantId,
+            role: 'assistant',
+            content: response.response,
+            created_at: new Date().toISOString(),
+            sources,
+          },
+        ]);
+      }
       if (sessionId) {
         setChatInitialized(true);
         setStoredChatInitialized(sessionId, true);
@@ -505,7 +602,7 @@ const ChatPage = () => {
       }
 
       // If there's context in the response and it's not a greeting, add it as a system message
-      if (!is_greeting && response.context && Array.isArray(response.context) && response.context.length > 0) {
+      if (!is_greeting && !(Array.isArray(response.sources) && response.sources.length > 0) && response.context && Array.isArray(response.context) && response.context.length > 0) {
         // The context is already formatted in the apiWrapper
         // Just check if it's in the conversation_history
         if (!response.conversation_history) {
@@ -550,6 +647,11 @@ const ChatPage = () => {
       setChatHistory(prev => [...prev, errorMessage]);
     } finally {
       setIsLoading(false);
+      setStreamStage(null);
+      // A stream that failed after its first token must not keep the typing caret.
+      setChatHistory(prev =>
+        prev.some(m => m.streaming) ? prev.map(m => (m.streaming ? { ...m, streaming: false } : m)) : prev
+      );
     }
   };
 
@@ -744,6 +846,12 @@ const ChatPage = () => {
           <MarkdownContent className="prose dark:prose-invert prose-sm max-w-none">
             {message.content}
           </MarkdownContent>
+          {message.streaming && (
+            <span className="inline-block h-4 w-1.5 translate-y-0.5 animate-pulse rounded-xs bg-current opacity-60" aria-hidden="true" />
+          )}
+          {message.role === 'assistant' && message.sources && message.sources.length > 0 && (
+            <SourceList sources={message.sources} />
+          )}
           <div className="text-xs mt-1 opacity-70">
             {formatTimestamp(message.created_at)}
           </div>
@@ -910,20 +1018,20 @@ const ChatPage = () => {
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <DropdownMenuTrigger asChild>
-                      <Button variant="outline" className="flex items-center gap-2 border-white/[0.05] bg-[#171923] hover:bg-white/[0.06] text-gray-300">
+                      <Button variant="outline" className="flex items-center gap-2 border-white/5 bg-[#171923] hover:bg-white/6 text-gray-300">
                         <MessageSquare className="h-4 w-4" />
                         <span>{sessions.find(s => s.id === sessionId)?.name || 'Default Session'}</span>
                       </Button>
                     </DropdownMenuTrigger>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom" className="bg-[#171923] border-white/[0.05] max-w-xs">
+                  <TooltipContent side="bottom" className="bg-[#171923] border-white/5 max-w-xs">
                     <div className="flex flex-col">
                       <div className="flex items-center justify-between">
                         <p className="text-xs mb-1">Session ID:</p>
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-5 w-5 p-0 hover:bg-white/[0.06] ml-2 transition-none"
+                          className="h-5 w-5 p-0 hover:bg-white/6 ml-2 transition-none"
                           onClick={() => sessionId && copyToClipboard(sessionId)}
                         >
                           <Copy className="h-3 w-3" />
@@ -934,14 +1042,14 @@ const ChatPage = () => {
                   </TooltipContent>
                 </Tooltip>
               </TooltipProvider>
-              <DropdownMenuContent className="w-56 bg-[#171923] border-white/[0.05]">
+              <DropdownMenuContent className="w-56 bg-[#171923] border-white/5">
                 <div className="p-2">
                   <div className="mb-2">
                     <Input
                       value={newSessionName}
                       onChange={(e) => setNewSessionName(e.target.value)}
                       placeholder="New session name"
-                      className="mb-2 bg-[#0f1117] border-white/[0.05]"
+                      className="mb-2 bg-[#0f1117] border-white/5"
                     />
                     <Button
                       onClick={() => {
@@ -957,18 +1065,18 @@ const ChatPage = () => {
                     </Button>
                   </div>
                   
-                  <Separator className="my-2 bg-white/[0.05]" />
+                  <Separator className="my-2 bg-white/5" />
                   
                   <div className="max-h-[300px] overflow-y-auto">
                     {sessions.map(session => (
                       <div key={session.id} className="mb-2 last:mb-0">
                         <div className={`p-2 rounded-md ${
                           session.id === sessionId 
-                            ? 'bg-white/[0.08]' 
-                            : 'hover:bg-white/[0.06]'
+                            ? 'bg-white/8' 
+                            : 'hover:bg-white/6'
                         }`}>
                           <div className="flex justify-between items-center">
-                            <div className="flex-grow">
+                            <div className="grow">
                               {editingSessionId === session.id ? (
                                 <Input
                                   defaultValue={session.name}
@@ -981,7 +1089,7 @@ const ChatPage = () => {
                                       setEditingSessionId(null);
                                     }
                                   }}
-                                  className="text-sm bg-[#0f1117] border-white/[0.05]"
+                                  className="text-sm bg-[#0f1117] border-white/5"
                                 />
                               ) : (
                                 <div>
@@ -1001,7 +1109,7 @@ const ChatPage = () => {
                                           <Button
                                             variant="ghost"
                                             size="icon"
-                                            className="h-5 w-5 p-0 hover:bg-white/[0.06] transition-none"
+                                            className="h-5 w-5 p-0 hover:bg-white/6 transition-none"
                                             onClick={(e) => {
                                               e.stopPropagation();
                                               copyToClipboard(session.id);
@@ -1010,7 +1118,7 @@ const ChatPage = () => {
                                             <Copy className="h-3 w-3" />
                                           </Button>
                                         </TooltipTrigger>
-                                        <TooltipContent side="bottom" className="bg-[#171923] border-white/[0.05] max-w-xs">
+                                        <TooltipContent side="bottom" className="bg-[#171923] border-white/5 max-w-xs">
                                           <div className="flex flex-col">
                                             <p className="text-xs mb-1">Session ID (click to copy):</p>
                                             <code className="text-xs bg-black/30 p-1 rounded font-mono truncate">{session.id}</code>
@@ -1030,13 +1138,13 @@ const ChatPage = () => {
                                     <Button
                                       variant="ghost"
                                       size="icon"
-                                      className="h-7 w-7 hover:bg-white/[0.06]"
+                                      className="h-7 w-7 hover:bg-white/6"
                                       onClick={() => setEditingSessionId(session.id)}
                                     >
                                       <Edit className="h-3.5 w-3.5" />
                                     </Button>
                                   </TooltipTrigger>
-                                  <TooltipContent className="bg-[#171923] border-white/[0.05]">
+                                  <TooltipContent className="bg-[#171923] border-white/5">
                                     <p>Rename session</p>
                                   </TooltipContent>
                                 </Tooltip>
@@ -1048,13 +1156,13 @@ const ChatPage = () => {
                                     <Button
                                       variant="ghost"
                                       size="icon"
-                                      className="h-7 w-7 text-destructive hover:bg-white/[0.06]"
+                                      className="h-7 w-7 text-destructive hover:bg-white/6"
                                       onClick={() => deleteSession(session.id)}
                                     >
                                       <Trash2 className="h-3.5 w-3.5" />
                                     </Button>
                                   </TooltipTrigger>
-                                  <TooltipContent className="bg-[#171923] border-white/[0.05]">
+                                  <TooltipContent className="bg-[#171923] border-white/5">
                                     <p>Delete session</p>
                                   </TooltipContent>
                                 </Tooltip>
@@ -1077,13 +1185,13 @@ const ChatPage = () => {
               >
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <SelectTrigger className="w-[180px] border-white/[0.05] bg-[#171923] text-gray-300">
+                    <SelectTrigger className="w-[180px] border-white/5 bg-[#171923] text-gray-300">
                       <SelectValue placeholder="Select a profile" />
                     </SelectTrigger>
                   </TooltipTrigger>
                   <TooltipContent
                     side="bottom"
-                    className="z-[100] max-w-xs bg-[#171923] border-white/[0.05]"
+                    className="z-100 max-w-xs bg-[#171923] border-white/5"
                   >
                     <p className="font-medium text-gray-100">{activeProfile?.name || 'Profile'}</p>
                     <p className="text-xs text-gray-300">
@@ -1092,12 +1200,12 @@ const ChatPage = () => {
                     </p>
                   </TooltipContent>
                 </Tooltip>
-                <SelectContent className="bg-[#171923] border-white/[0.05]">
+                <SelectContent className="bg-[#171923] border-white/5">
                   {profiles.map((profile) => (
                     <SelectItem
                       key={profile.name}
                       value={profile.name}
-                      className="hover:bg-white/[0.06] focus:bg-white/[0.06]"
+                      className="hover:bg-white/6 focus:bg-white/6"
                     >
                       {profile.name}
                     </SelectItem>
@@ -1116,13 +1224,13 @@ const ChatPage = () => {
               >
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <SelectTrigger className="w-[170px] border-white/[0.05] bg-[#171923] text-gray-300">
+                    <SelectTrigger className="w-[170px] border-white/5 bg-[#171923] text-gray-300">
                       <SelectValue placeholder="Sources" />
                     </SelectTrigger>
                   </TooltipTrigger>
                   <TooltipContent
                     side="bottom"
-                    className="z-[100] max-w-xs bg-[#171923] border-white/[0.05]"
+                    className="z-100 max-w-xs bg-[#171923] border-white/5"
                   >
                     <p className="font-medium text-gray-100">
                       {CHAT_CONTEXT_MODE_OPTIONS.find((option) => option.value === contextMode)?.label ||
@@ -1131,12 +1239,12 @@ const ChatPage = () => {
                     <p className="text-xs text-gray-300">{getContextModeDescription(contextMode)}</p>
                   </TooltipContent>
                 </Tooltip>
-                <SelectContent className="bg-[#171923] border-white/[0.05]">
+                <SelectContent className="bg-[#171923] border-white/5">
                   {CHAT_CONTEXT_MODE_OPTIONS.map((option) => (
                     <SelectItem
                       key={option.value}
                       value={option.value}
-                      className="hover:bg-white/[0.06] focus:bg-white/[0.06]"
+                      className="hover:bg-white/6 focus:bg-white/6"
                     >
                       {option.label}
                     </SelectItem>
@@ -1148,7 +1256,7 @@ const ChatPage = () => {
             {userProfile?.name && preferenceCount !== null && preferenceCount > 0 && (
               <Link
                 to={`/preferences/${encodeURIComponent(userProfile.name)}`}
-                className="text-xs text-muted-foreground hover:text-foreground whitespace-nowrap self-center px-2 py-1 rounded-md border border-white/[0.08] bg-[#171923]"
+                className="text-xs text-muted-foreground hover:text-foreground whitespace-nowrap self-center px-2 py-1 rounded-md border border-white/8 bg-[#171923]"
               >
                 {preferenceCount} saved preference{preferenceCount === 1 ? '' : 's'}
               </Link>
@@ -1158,7 +1266,7 @@ const ChatPage = () => {
               variant="outline"
               onClick={handleNewChat}
               disabled={isLoading}
-              className="border-white/[0.05] bg-[#171923] hover:bg-white/[0.06] text-gray-300"
+              className="border-white/5 bg-[#171923] hover:bg-white/6 text-gray-300"
             >
               <Plus className="h-4 w-4 mr-2" /> New Chat
             </Button>
@@ -1167,14 +1275,14 @@ const ChatPage = () => {
               variant="outline"
               onClick={handleClearChat}
               disabled={isLoading}
-              className="border-white/[0.05] bg-[#171923] hover:bg-white/[0.06] text-gray-300"
+              className="border-white/5 bg-[#171923] hover:bg-white/6 text-gray-300"
             >
               <Trash2 className="h-4 w-4 mr-2" /> Clear Chat
             </Button>
           </div>
         </div>
         
-        <div className="flex-1 flex flex-col bg-[#0f1117] rounded-lg border border-white/[0.05] overflow-hidden">
+        <div className="flex-1 flex flex-col bg-[#0f1117] rounded-lg border border-white/5 overflow-hidden">
           <div className="flex-1 overflow-y-auto p-4" ref={chatContainerRef}>
             {filteredChatHistory.length === 0 && !isLoading ? (
               <div className="flex items-center justify-center h-full">
@@ -1193,17 +1301,23 @@ const ChatPage = () => {
                 </div>
               ))
             )}
-            {isLoading && (
+            {isLoading && !chatHistory.some(m => m.streaming) && (
               <div className="flex gap-3 justify-start mb-4" aria-live="polite" aria-busy="true">
                 <Avatar className="h-8 w-8">
                   <AvatarFallback>
                     <Bot size={16} />
                   </AvatarFallback>
                 </Avatar>
-                <div className="rounded-lg p-3 max-w-[80%] bg-muted border border-white/[0.06]">
+                <div className="rounded-lg p-3 max-w-[80%] bg-muted border border-white/6">
                   <div className="flex items-center gap-2 text-sm text-muted-foreground">
                     <RefreshCw className="h-4 w-4 animate-spin shrink-0" />
-                    <span>Thinking…</span>
+                    <span>
+                      {streamStage === 'retrieving'
+                        ? 'Searching your sites…'
+                        : streamStage === 'generating'
+                          ? 'Writing…'
+                          : 'Thinking…'}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -1211,7 +1325,7 @@ const ChatPage = () => {
             <div ref={messagesEndRef} />
           </div>
 
-          <div className="border-t border-white/[0.05] p-4">
+          <div className="border-t border-white/5 p-4">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -1223,7 +1337,7 @@ const ChatPage = () => {
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
                 placeholder="Type your message..."
-                className="flex-1 min-h-[60px] max-h-[200px] bg-[#171923] border-white/[0.05] focus-visible:ring-primary"
+                className="flex-1 min-h-[60px] max-h-[200px] bg-[#171923] border-white/5 focus-visible:ring-primary"
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate } from 'react-router';
 import toast from 'react-hot-toast';
 import { apiService, Site, Page } from '@/api/apiService';
 import { api } from '@/api/apiWrapper';
@@ -974,7 +974,7 @@ const SiteDetailPage = () => {
                 </div>
 
                 <div className="flex flex-wrap gap-2">
-                  <div className="flex rounded-md shadow-sm" role="group">
+                  <div className="flex rounded-md shadow-xs" role="group">
                     <button
                       type="button"
                       onClick={() => {
@@ -1009,7 +1009,7 @@ const SiteDetailPage = () => {
                     </button>
                   </div>
 
-                  <div className="flex rounded-md shadow-sm" role="group">
+                  <div className="flex rounded-md shadow-xs" role="group">
                     <button
                       type="button"
                       onClick={() => setContentViewMode('raw')}
